@@ -322,16 +322,21 @@ def test_a_corrected_sheet_is_drawn_exactly_as_if_the_device_had_sent_those_valu
     assert (tmp_path / "corrected.png").read_bytes() != (tmp_path / "received.png").read_bytes()
 
 
-def test_a_sheet_typed_in_by_hand_names_no_device_and_its_heading_follows_what_it_holds(tmp_path):
+def test_a_sheet_typed_in_by_hand_names_no_device_and_shows_what_it_holds(tmp_path):
     result = typed_in()
 
     sheet.render(result, tmp_path / "typed.jpg", WHEN, KIM)
 
-    assert sheet.title(result) == "순음청력검사 · 어음청력검사"
     assert (tmp_path / "typed.jpg").stat().st_size > 0
+    said = [item.get_text() for item in sheet.draw(result, WHEN, KIM).axes[0].texts]
+    assert not [text for text in said if text.startswith("MRS Resonance")]
+    received = [item.get_text() for item in sheet.draw(practice_result(), WHEN, KIM).axes[0].texts]
+    assert [text for text in received if text.startswith("MRS Resonance")]
     high = HearingResult((Part(p.parse_packet(hf({"Ac R": ({8000: 20}, {})}, serial=DEMO_SERIAL))),))
-    assert sheet.title(high.with_cells({(HIGH_FREQUENCY, "R", "Ac", 8000): None,
-                                        (TONE, "R", "Ac", 1000): tone(20, 1000)}, LATER)) == "순음청력검사"
+    moved = high.with_cells({(HIGH_FREQUENCY, "R", "Ac", 8000): None, (TONE, "R", "Ac", 1000): tone(20, 1000)}, LATER)
+    said = [item.get_text() for item in sheet.draw(moved, WHEN, KIM).axes[0].texts]
+    assert "HIGH FREQUENCY AUDIOMETRY" not in said
+    assert "HIGH FREQUENCY AUDIOMETRY" in [item.get_text() for item in sheet.draw(high, WHEN, KIM).axes[0].texts]
 
 
 def test_remarks_are_kept_in_the_record_and_never_drawn(tmp_path):

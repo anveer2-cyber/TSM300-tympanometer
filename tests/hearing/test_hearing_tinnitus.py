@@ -8,7 +8,6 @@ import os
 from datetime import date, datetime
 
 import pytest
-from matplotlib.figure import Figure
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
@@ -31,7 +30,6 @@ from tsm300.hearing.record import (  # noqa: E402
 from tsm300.hearing.samples import DEMO_SERIAL, practice_memory, tonal  # noqa: E402
 from tsm300.patient import Order, Patient  # noqa: E402
 from tsm300.records import EXAM_NAMES, Records, exams_of  # noqa: E402
-from tsm300.report import _font_and_labels  # noqa: E402
 from tsm300.settings import Settings  # noqa: E402
 from tsm300.store import load_result, save_result  # noqa: E402
 
@@ -149,18 +147,16 @@ def test_a_tinnitus_only_result_puts_an_hl_match_on_empty_audiograms_but_cannot_
     assert not only.is_empty and only.tone == {}
     assert only.tinnitus_point("R") == TinnitusPoint(6000, 50, "HL")
     assert only.tinnitus_point("L") is None
-    assert sheet.title(only) == "이명도검사"
 
 
 # ----- the sheet --------------------------------------------------------------------------------------------
 
-def draw_ends(result):
-    fonts, page = _font_and_labels()
-    labels = sheet._KO if page is sheet._KOREAN else sheet._EN
-    return [sheet._draw_results(Figure(), labels, page, result, layout) for layout in sheet.LAYOUTS]
+def sheet_texts(result, note=""):
+    figure = sheet.draw(result, WHEN, KIM, note, Clinic("바른이비인후과"))
+    return [(*item.get_position(), item.get_text(), item.get_color()) for item in figure.axes[0].texts]
 
 
-def test_the_tinnitus_table_is_printed_only_when_something_is_filled_in(tmp_path):
+def test_the_tinnitus_gram_is_filled_in_from_what_was_typed(tmp_path):
     plain = practice_result()
     emptied = plain.with_tinnitus(tinnitus(R={"pitch_hz": "   "}))
     filled = plain.with_tinnitus(CLINIC_WAY)
@@ -170,66 +166,24 @@ def test_the_tinnitus_table_is_printed_only_when_something_is_filled_in(tmp_path
 
     assert (tmp_path / "plain.png").read_bytes() == (tmp_path / "emptied.png").read_bytes()
     assert (tmp_path / "filled.png").read_bytes() != (tmp_path / "plain.png").read_bytes()
-    assert draw_ends(filled)[0] > draw_ends(plain)[0]
-    assert sheet.title(filled) == "순음청력검사 · 음장검사 · 어음청력검사 · 이명도검사"
+    said = [text for _, _, text, _ in sheet_texts(filled)]
+    assert "TINNITUS GRAM" in said and all(text in said for _, _, text in CLINIC_WAY.entries)
+    assert "TINNITUS GRAM" in [text for _, _, text, _ in sheet_texts(plain)]     # the maker's sheet always has it
 
 
-def test_the_t_is_drawn_where_the_match_is_and_explained(monkeypatch):
-    drawn, said = [], []
-    monkeypatch.setattr(sheet, "_plot_tinnitus", lambda axes, point, color: drawn.append((point, color)))
-    real_text = sheet._text
-    monkeypatch.setattr(sheet, "_text", lambda figure, x, y, text, **style: said.append(text) or
-                        real_text(figure, x, y, text, **style))
+def test_the_t_is_drawn_where_the_match_is_and_named_in_the_key():
     result = practice_result().with_tinnitus(tinnitus(R={"pitch_hz": "4000", "loudness_db": "10 dB SL"},
                                                       L={"pitch_hz": "4000", "loudness_db": "20 dB SPL"}))
 
-    draw_ends(result)
+    marks = [(x, y, colour) for x, y, text, colour in sheet_texts(result) if text == "T"]
+    key = [text for _, _, text, _ in sheet_texts(result) if "Tinnitus" in text]
 
-    assert drawn[0] == (TinnitusPoint(4000, 85, "SL"), sheet.RIGHT_EAR)
-    assert all(point.frequency == 4000 and color == sheet.RIGHT_EAR for point, color in drawn)
-    legend = " ".join(text for text in said if text.startswith(("기호:", "Symbols:")))
-    assert "T 이명 (주파수 · 크기)" in legend or "T tinnitus (pitch · loudness)" in legend
-
-    drawn.clear()
-    said.clear()
-    draw_ends(practice_result().with_tinnitus(tinnitus(L={"pitch_hz": "4000", "loudness_db": "20 dB SPL"})))
-    legend = " ".join(text for text in said if text.startswith(("기호:", "Symbols:")))
-    assert drawn == [] and legend and "T " not in legend
-
-
-def test_the_legend_names_the_symbols_drawn_on_the_sheet_and_no_others():
-    result = practice_result()
-    with_t = result.with_tinnitus(tinnitus(R={"pitch_hz": "4000", "loudness_db": "10 dB SL"}))
-    every = {name: ({500: 45, 1000: 55}, {1000: 65}) for name in
-             ("Ac R", "Bc R", "Spkr R", "SpkrA R", "AcU R", "Ac L", "Bc L")}
-    every["AcM L"] = ({1000: 70}, {})
-    full = HearingResult((Part(p.parse_packet(tonal(every, serial=DEMO_SERIAL, with_mcl=True))),))
-    left_only = HearingResult((Part(p.parse_packet(tonal({"Ac L": ({1000: 30}, {})}, serial=DEMO_SERIAL))),))
-
-    assert sheet.legend(result, {}) == ("기호: O·X 기도  ·  <·> 골도  ·  [ 골도 차폐  ·  S 음장(보청기 없이)  ·  "
-                                        "A 음장(보청기 착용)  ·  ↓ 무반응")
-    assert "T 이명 (주파수 · 크기)" in sheet.legend(with_t, {"R": with_t.tinnitus_point("R")})
-    assert sheet.legend(full, {}) == ("기호: O·X 기도  ·  △·□ 기도 차폐  ·  <·> 골도  ·  [·] 골도 차폐  ·  "
-                                      "S 음장(보청기 없이)  ·  A 음장(보청기 착용)  ·  U 불쾌역치  ·  M 쾌적역치")
-    assert sheet.legend(left_only, {}) == "기호: X 기도"
-    assert sheet.legend(HearingResult(manual=True), {}) == ""
-    only_t = HearingResult(manual=True).with_tinnitus(tinnitus(R={"pitch_hz": "6000", "loudness_db": "50"}))
-    assert sheet.legend(only_t, {"R": only_t.tinnitus_point("R")}) == "기호: T 이명 (주파수 · 크기)"
-    assert sheet.legend(result, {}, sheet._EN).startswith("Symbols: O·X air  ·  <·> bone  ·  [ bone masked")
-
-
-def test_the_legend_is_printed_under_the_tables(monkeypatch):
-    said = []
-    real_text = sheet._text
-    monkeypatch.setattr(sheet, "_text", lambda figure, x, y, text, **style: said.append((y, text)) or
-                        real_text(figure, x, y, text, **style))
-
-    draw_ends(practice_result())
-
-    legend = [(y, text) for y, text in said if text.startswith(("기호:", "Symbols:"))]
-    averaging = [y for y, text in said if text.startswith(("평균 =", "PTA ="))]
-    assert legend and averaging and all(y > averaging[0] for y, _ in legend[:1])
-    assert all(y < sheet.CONTENT_BOTTOM for y, _ in legend)
+    assert len(marks) == 1                                                      # the SPL one is not placed
+    x, y, colour = marks[0]
+    assert abs(x - sheet.frequency_x("R", 4000)) < 0.5 and abs(y - sheet.level_y(85)) < 6
+    assert colour == sheet.MARK_COLOURS["R"] and key and "T Tinnitus" in key[0]
+    unplaced = practice_result().with_tinnitus(tinnitus(L={"pitch_hz": "4000", "loudness_db": "20 dB SPL"}))
+    assert not [text for _, _, text, _ in sheet_texts(unplaced) if text == "T" or "Tinnitus" in text]
 
 
 def test_a_tinnitus_only_sheet_is_drawn(tmp_path):
@@ -240,10 +194,11 @@ def test_a_tinnitus_only_sheet_is_drawn(tmp_path):
     sheet.render(words_only, tmp_path / "words.jpg", WHEN, KIM)
 
     assert (tmp_path / "only.jpg").stat().st_size > 0 and (tmp_path / "words.jpg").stat().st_size > 0
-    assert draw_ends(words_only)[0] < draw_ends(only)[0]           # no audiograms without a T to put on them
+    assert [text for _, _, text, _ in sheet_texts(only) if text == "T"]
+    assert "부분 억제" in [text for _, _, text, _ in sheet_texts(words_only)]
 
 
-def test_a_crowded_sheet_with_tinnitus_still_leaves_the_memo_box_clear():
+def test_a_crowded_sheet_with_tinnitus_still_ends_above_the_foot():
     every = {name: ({250: 40, 500: 45, 1000: 55, 2000: 65, 4000: 75, 8000: 85}, {500: 60, 1000: 65})
              for name in ("Ac R", "Bc R", "Spkr R", "SpkrA R", "AcU R", "Ac L", "Bc L", "Spkr L", "SpkrA L", "AcU L")}
     every["AcM R"] = every["AcM L"] = ({1000: 70}, {1000: 50})
@@ -257,7 +212,9 @@ def test_a_crowded_sheet_with_tinnitus_still_leaves_the_memo_box_clear():
     )).with_tinnitus(tinnitus(R={item: text for _, item, text in CLINIC_WAY.entries},
                               L={"pitch_hz": "4000", "loudness_db": "60"}))
 
-    assert draw_ends(crowded)[-1] <= sheet.CONTENT_BOTTOM
+    body = [y for x, y, text, _ in sheet_texts(crowded, "메모 " * 80) if y < sheet.FOOTER]
+    below = [text for x, y, text, _ in sheet_texts(crowded, "메모 " * 80) if sheet.CONTENT_BOTTOM < y < sheet.FOOTER]
+    assert body and not below
 
 
 # ----- orders ---------------------------------------------------------------------------------------------
