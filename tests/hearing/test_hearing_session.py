@@ -135,6 +135,73 @@ def test_close_says_goodbye_and_closes():
     assert device.received[-1][4] == p.NACK and device.closed
 
 
+class Talkative:
+    """A device still finishing when the PC is done, and answering the goodbye."""
+
+    def __init__(self, clock: Clock, before: bytes, after: bytes) -> None:
+        self.clock, self.later, self.after = clock, [before], after
+        self.written, self.closed = [], False
+
+    def read(self) -> bytes:
+        if self.closed:
+            raise OSError("read after close")
+        if self.later:
+            return self.later.pop(0)
+        self.clock.now += 0.5
+        return b""
+
+    def write(self, data: bytes) -> None:
+        self.written.append(bytes(data))
+        if data[4] == p.NACK:
+            self.later.append(self.after)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_close_lets_the_device_finish_and_hears_its_last_words_before_letting_go():
+    """As the maker's program, whose window says goodbye long after the download and reads on a
+    moment: nothing the device says at the end is left unread, and none of it is answered."""
+    clock, log = Clock(), []
+    last_test = tonal({"Ac R": ({1000: 40}, {})}, serial=DEMO_SERIAL)
+    farewell = p.command(p.ACK)
+    link = Talkative(clock, last_test, farewell)
+
+    Session(link, clock=clock, log=lambda d, b: log.append((d, b))).close()
+
+    assert log == [("<DEV", last_test), ("PC>", p.command(p.NACK)), ("<DEV", farewell)]
+    assert link.written == [p.command(p.NACK)] and link.closed
+    assert clock.now >= 2 * 1.0                                  # a quiet second before and after
+
+
+def test_close_without_goodbye_still_lets_the_device_finish_and_sends_nothing():
+    clock = Clock()
+    link = Talkative(clock, p.command(p.ACK), b"")
+    Session(link, clock=clock).close(goodbye=False)
+    assert link.written == [] and link.closed and not link.later
+
+
+def test_closing_a_device_that_never_stops_talking_still_ends():
+    clock = Clock()
+
+    class Chatty:
+        closed = False
+
+        def read(self):
+            clock.now += 0.1
+            return p.command(p.PING)
+
+        def write(self, data):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    link = Chatty()
+    Session(link, clock=clock).close()
+    assert link.closed and clock.now <= 2 * 4 * 1.0 + 1
+
+
 def test_everything_sent_and_received_is_logged():
     session, _, log = session_with()
     session.identify()

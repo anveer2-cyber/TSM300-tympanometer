@@ -6,7 +6,7 @@ The order and the bytes are the maker's program's own over USB (docs/hearing/통
     download      PC  KC 16 again                             device  KC ack (protocol version)
                   PC  KC 01 (get all)                         device  KA patient, KT test, KT test,
                                                                       KA patient, KT ..., KC ack
-    close         PC  KC 07
+    close         (the device is let finish)  PC  KC 07  (and listened to a moment more)
 
 The operator may have to press Connect to PC on the device first, and may press it only after
 asking here, so ``connect`` keeps asking for a while. A device may also send its tests by
@@ -38,6 +38,12 @@ DEVICE_WAIT = 30.0
 QUIET_END = 6.0
 """Seconds without a byte after which a download is taken as finished even without its ack."""
 DOWNLOAD_LIMIT = 120.0
+LINGER = 1.0
+"""Seconds of silence ``close`` waits for before the goodbye, and again after it, reading all the
+while. The maker's program says goodbye only when its window closes, long after the download,
+and goes on reading for a moment after it; a device whose last words are never read may stay
+busy trying to send them."""
+LINGER_READS = 400
 
 TESTS = (p.ToneAudiogram, p.SpeechAudiogram, p.OtherTest)
 ANSWERED, PUSHED = "answered", "pushed"
@@ -263,12 +269,31 @@ class Session:
     def close(self, goodbye: bool = True) -> None:
         """Tells the device the PC is done, as the maker's program does when its window closes.
         Without ``goodbye`` the link is only closed, as the maker's search for devices does: over
-        USB the goodbye is the same KC 07 that answers a test."""
+        USB the goodbye is the same KC 07 that answers a test.
+
+        Either way the device is first let finish (``LINGER`` seconds with nothing from it), and
+        after the goodbye it is listened to once more, so that nothing it says last is left
+        unread. What it says then goes only to the log: nothing is answered any more."""
         try:
+            self._linger()
             if goodbye:
                 self.send(p.command(p.NACK))
+                self._linger()
         finally:
             self._link.close()
+
+    def _linger(self, quiet: float = LINGER) -> None:
+        """Reads until ``quiet`` seconds pass without a byte (four times that at most)."""
+        start = self._clock()
+        until = start + quiet
+        for _ in range(LINGER_READS):
+            now = self._clock()
+            if now >= until or now - start >= 4 * quiet:
+                return
+            data = self._link.read()
+            if data:
+                self._log("<DEV", data)
+                until = self._clock() + quiet
 
     def _note(self, event) -> None:
         if isinstance(event, p.Frame) and event.kind == p.KIND_IDENTIFICATION:
