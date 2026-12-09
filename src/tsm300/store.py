@@ -191,9 +191,20 @@ def load_result(path: Path) -> SavedResult:
 
 def note_in_record(sheet: Path, **fields) -> None:
     """Writes ``fields`` into the result's JSON record, leaving the rest of it as it is."""
+    _rewrite_record(sheet, lambda record: record.update(fields))
+
+
+def note_sending(sheet: Path, outcome: dict) -> None:
+    """Adds what became of a sending to 상쾌한캡처 to the result's JSON record."""
+    _rewrite_record(sheet, lambda record: record.setdefault("capture", []).append(outcome))
+
+
+def _rewrite_record(sheet: Path, change) -> None:
+    """Reads the result's JSON record, changes it and writes it back whole: through a file
+    beside it, so that a program stopped halfway never leaves half a record."""
     record_file = sheet.with_suffix(".json")
     record = json.loads(record_file.read_text(encoding="utf-8"))
-    record.update(fields)
+    change(record)
     unfinished = record_file.with_name(_UNFINISHED + record_file.name)
     try:
         unfinished.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")

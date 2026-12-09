@@ -93,7 +93,8 @@ class Operator:
         self.offered: list[set] = []
 
     def __call__(self, window, fetched, seen, patient, patient_is_new, received_at):
-        dialog = HearingReceiveDialog(window, fetched, seen, patient, patient_is_new, received_at)
+        dialog = HearingReceiveDialog(window, fetched, seen, patient, patient_is_new, received_at,
+                                      moved_to=window._hearing_moved)  # as the window's own question does
         self.dialogs.append(dialog)
         self.offered.append(dialog.chosen_keys())
         if self.show_all:
@@ -404,7 +405,8 @@ def test_every_byte_is_logged_in_the_results_folder_unless_switched_off(qapp, re
     window.hearing_button.click()
     (log,) = (results / device.LOG_FOLDER).glob("*.txt")
     assert "<DEV" in log.read_text(encoding="utf-8")
-    assert f"주고받은 기록: {log}" in window.hearing_label.text()
+    assert f"주고받은 기록: {log.name}" in window.hearing_label.text() and window._hearing_log == log
+    assert not window.log_button.isHidden()
 
     quiet = open_window(qapp, results.parent / "other", settings=Settings(hearing_on=True, hearing_log=False))
     quiet.hearing_button.click()
@@ -578,3 +580,51 @@ def test_without_the_audiometer_the_order_list_is_as_it_was(qapp, results):
     window.set_patient(KIM)
     window.handle_event(TYMPANOGRAM)
     assert window.orders_table.item(0, 5).text() == "✓"
+
+
+# ----- found when the whole flow was reviewed (2026-12-09) --------------------------------------
+
+def test_a_patient_chosen_while_the_audiometer_is_read_does_not_get_those_tests(qapp, results):
+    def next_patient_meanwhile(opener, folder, progress, **kw):
+        window.set_patient(LEE)                    # the desk picks the next patient during the reading
+        return device.fetch(opener, folder, progress, now=lambda: WHEN, clock=window.audiometer.clock, **kw)
+
+    window = open_window(qapp, results, operator=Operator(), fetch_hearing=next_patient_meanwhile)
+    window.set_patient(KIM)
+    window.hearing_button.click()
+
+    dialog = window.operator.dialogs[0]
+    assert dialog.patient_check.text() == "김하나 (12345) 환자의 검사입니다" and not dialog.patient_check.isChecked()
+    assert "이두리 (67890)" in dialog.patient_note.text() and "바뀌었습니다" in dialog.patient_note.text()
+    assert window._sheet_patient.is_empty                    # saved without a patient, never as 이두리
+    assert window.patient() == LEE and window._patient_is_new  # 이두리 is still the next test's patient
+
+    window.handle_event(TYMPANOGRAM)
+    assert window._sheet_patient == LEE
+
+
+def test_the_settings_do_not_try_the_audiometer_while_it_is_being_read(qapp, results):
+    dialog = SettingsDialog(None, HEARING, run_now, ports=lambda: [], fixed_folder=results, hearing_busy=True)
+    _OPENED.append(dialog)
+    assert not dialog.hearing_test_button.isEnabled() and "받는 중" in dialog.hearing_result.text()
+
+
+def test_each_device_has_its_card_and_the_sheet_says_which_it_came_from(qapp, results):
+    window = open_window(qapp, results)
+    assert window.result_chip.isHidden() and window.tymp_last.text() == "이번에 켠 뒤 받은 결과 없음"
+    window.set_patient(KIM)
+    window.hearing_button.click()
+    assert window.result_chip.text() == "청력검사 결과지" and window.hearing_card.property("active") == "true"
+    assert window.hearing_last.text().startswith("마지막 결과 10:30 · 김하나 (12345)")
+
+    window.set_patient(LEE)
+    window.handle_event(TYMPANOGRAM)
+    assert window.result_chip.text() == "임피던스 결과지" and window.tymp_card.property("active") == "true"
+    assert window.hearing_card.property("active") == "false"
+    assert window.result_title.text() == "이두리 (67890) · 2026-11-27 10:30"
+    assert "화면에 있음" in window.tymp_last.text() and "화면에 있음" not in window.hearing_last.text()
+
+
+def test_without_the_audiometer_its_card_is_not_shown(qapp, results):
+    window = open_window(qapp, results, settings=Settings())
+    assert window.hearing_card.isHidden() and not window.tymp_card.isHidden()

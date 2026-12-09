@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from pathlib import Path
 
 from hearing_fakes import Audiometer, Clock, Silent, Unplugged
 from tsm300.hearing import device
@@ -184,6 +185,24 @@ def test_saved_tests_are_remembered_and_a_damaged_file_forgets_nothing_saved_lat
     assert seen.load() == set()
     seen.add(["d"])
     assert seen.load() == {"d"}
+    assert seen.path.with_name(seen.path.name + ".damaged").read_text(encoding="utf-8") == "{ not json"  # kept aside
+
+
+def test_a_saved_tests_file_that_cannot_be_read_just_now_is_not_written_over(tmp_path, monkeypatch):
+    seen = device.SeenTests(tmp_path / device.SEEN_FILE)
+    seen.add(["a", "b"])
+    real_read = Path.read_text
+
+    def held(path, *args, **kwargs):
+        if path == seen.path:
+            raise PermissionError("백신이 파일을 잡고 있습니다")
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", held)
+    with pytest.raises(OSError):
+        seen.add(["c"])
+    monkeypatch.undo()
+    assert seen.load() == {"a", "b"}
 
 
 def test_a_new_test_on_the_device_is_told_apart_from_those_saved_before():

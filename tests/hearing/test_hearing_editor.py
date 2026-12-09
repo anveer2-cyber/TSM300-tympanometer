@@ -23,7 +23,7 @@ from hearing_fakes import Audiometer  # noqa: E402
 from tsm300 import app as app_module  # noqa: E402
 from tsm300.app import MANUAL_LABEL, VALUES_LABEL, HearingReceiveDialog, MainWindow  # noqa: E402
 from tsm300.hearing import device  # noqa: E402
-from tsm300.hearing.editor import NOT_SAVED, HearingEditor  # noqa: E402
+from tsm300.hearing.editor import NOT_SAVED, HearingEditor, bad_cell  # noqa: E402
 from tsm300.hearing.record import HearingResult, can_be_aided  # noqa: E402
 from tsm300.patient import Patient  # noqa: E402
 from tsm300.protocol import parse_message  # noqa: E402
@@ -241,7 +241,7 @@ def test_cells_that_cannot_be_read_are_pointed_out_and_nothing_is_saved_until_th
         assert "오른쪽 음장 250: 차폐만 있고 역치가 없습니다" in said
         assert "어음 왼쪽 기도 1번째 점: 맞힌 단어 수(26)가 단어 수(25)보다 많습니다" in said
         assert dialog.outcome is None and dialog.tabs.currentIndex() == 0
-        assert grid.item(grid.row_of("Ac"), grid.column_of(1000)).background().color().name() == "#f9d6d2"
+        assert grid.item(grid.row_of("Ac"), grid.column_of(1000)).background().color().name() == bad_cell().name()
         grid.put(grid.row_of("Ac"), grid.column_of(1000), "65")
         grid.put(grid.row_of("Spkr", masking=True), grid.column_of(250), "")
         words.put(0, 3, "20")

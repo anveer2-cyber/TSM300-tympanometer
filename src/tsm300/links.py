@@ -396,9 +396,11 @@ def entcapture_hello(url, key, timeout=10):
     return d
 
 
-def save_to_entcapture(image_path, patient, taken_at, kind='tymp', *, url, key, note='', timeout=30):
+def save_to_entcapture(image_path, patient, taken_at, kind='tymp', *, url, key, note='', timeout=30, raw=None):
     """결과지 JPG(또는 PDF) 하나 → 진료실 PC 상쾌한캡처. patient = {'chart' 화면 차트번호, 'name' 이름(대조용, 꼭), 'birth' YYYY-MM-DD(선택)}.
-    taken_at = 검사일(date · datetime · 'YYYY-MM-DD…'). 성공하면 상쾌한캡처 답 dict, 실패는 SendError(.code, .retry)."""
+    taken_at = 검사일(date · datetime · 'YYYY-MM-DD…'). 성공하면 상쾌한캡처 답 dict, 실패는 SendError(.code, .retry).
+    raw = 원자료 JSON(bytes, 선택) → 같은 요청의 'data' 칸(data.json). 이 칸을 모르는 상쾌한캡처는 읽지 않고 넘어가며,
+    아는 판은 결과지와 한 장으로 묶어 두고 답에 "data" 를 줍니다(saved · already_there)."""
     base, key = server_url(url, CAP_PORT), (key or '').strip()
     if not base or not key:
         raise SendError('setup', '상쾌한캡처 주소 · 키가 비어 있습니다')
@@ -418,6 +420,9 @@ def save_to_entcapture(image_path, patient, taken_at, kind='tymp', *, url, key, 
     fname, ctype = ('result.pdf', 'application/pdf') if is_pdf else ('result.jpg', 'image/jpeg')
     parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="file"; filename="{fname}"\r\nContent-Type: {ctype}\r\n\r\n'.encode()
                  + data + b'\r\n')
+    if raw:
+        parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="data"; filename="data.json"\r\n'
+                     'Content-Type: application/json; charset=utf-8\r\n\r\n'.encode() + raw + b'\r\n')
     body = b''.join(parts) + f'--{bd}--\r\n'.encode()
 
     def req():

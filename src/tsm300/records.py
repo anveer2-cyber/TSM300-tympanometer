@@ -15,7 +15,7 @@ from typing import Callable
 from . import links
 from .patient import Order, Patient, parse_birth_date
 from .settings import Settings
-from .store import EXAM_KIND, HEARING, exam_of
+from .store import EXAM_KIND, HEARING, exam_of, note_sending
 
 
 class Records:
@@ -144,16 +144,40 @@ def send_sheet(sheet: Path, patient: Patient, tested_on: date, settings: Setting
     """
     details = {"chart": patient.chart_no, "name": patient.name,
                "birth": patient.birth_date.isoformat() if patient.birth_date else ""}
+    exam = exam_of_sheet(sheet)
+    raw = raw_data_to_send(sheet) if exam == HEARING else None
     try:
-        reply = send(str(sheet), details, tested_on, exam_of_sheet(sheet), url=settings.cap_url, key=settings.cap_key)
+        reply = send(str(sheet), details, tested_on, exam, url=settings.cap_url, key=settings.cap_key,
+                     **({"raw": raw} if raw else {}))
         outcome = {"ok": True, "duplicate": bool(reply.get("duplicate")), "id": reply.get("id"),
                    "imageDataName": reply.get("imageDataName"), "chartId": str(reply.get("chartId") or "")}
+        if reply.get("data"):  # a 상쾌한캡처 that keeps the raw data says what became of it
+            outcome["data"] = str(reply["data"])
         if internal_number and outcome["chartId"] and not _same_number(internal_number, outcome["chartId"]):
             outcome["expected_chartId"] = internal_number
     except links.SendError as error:
         outcome = {"ok": False, "code": error.code, "error": str(error), "retry": error.retry}
-    _note_outcome(sheet.with_suffix(".json"), dict(outcome, at=now().isoformat(timespec="seconds")))
+    _note_outcome(sheet, dict(outcome, at=now().isoformat(timespec="seconds")))
     return outcome
+
+
+LOCAL_ONLY = ("remarks", "capture", "filed", "filed_from")
+"""What a result's record keeps for this PC alone: the staff's remarks (never printed, never sent),
+what became of earlier sendings, and where its copies are on this PC."""
+
+
+def raw_data_to_send(sheet: Path) -> bytes | None:
+    """The result's raw data as it goes to 상쾌한캡처 beside its sheet: the JSON record, less what
+    is kept for this PC alone (``LOCAL_ONLY``). None when the record cannot be read."""
+    try:
+        record = json.loads(sheet.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    for name in LOCAL_ONLY:
+        record.pop(name, None)
+    return json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8")
 
 
 def exam_of_sheet(sheet: Path) -> str:
@@ -198,10 +222,11 @@ def tested_on(directory: Path, day: date) -> dict[str, set[str]]:
     return charts
 
 
-def _note_outcome(record: Path, outcome: dict) -> None:
+def _note_outcome(sheet: Path, outcome: dict) -> None:
+    """Writes the outcome into the result's record. What became of the sending is what the caller
+    is told even when it cannot be written down (a record held open by a virus scanner): a sheet
+    that arrived must not be reported as lost, and be sent again."""
     try:
-        data = json.loads(record.read_text(encoding="utf-8"))
+        note_sending(sheet, outcome)
     except (OSError, ValueError):
-        return
-    data.setdefault("capture", []).append(outcome)
-    record.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        pass

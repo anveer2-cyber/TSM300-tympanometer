@@ -256,3 +256,50 @@ def test_a_result_of_another_kind_of_test_does_not_count_as_tympanometry_done(tm
     record_file.write_text(json.dumps(dict(record, exam="pta")), encoding="utf-8")
 
     assert charts_tested_on(tmp_path, DAY) == set()
+
+
+def test_a_hearing_sheet_goes_with_its_raw_data_less_what_stays_on_this_pc(tmp_path, receiver):
+    from tsm300.hearing.record import HearingResult, Part
+    from tsm300.hearing import protocol as p
+    from tsm300.hearing.samples import tonal
+
+    result = HearingResult((Part(p.parse_packet(tonal({"Ac R": ({1000: 40}, {})}))),))
+    sheet = save_result(result, tmp_path, datetime(2026, 11, 26, 21, 12, 5), HONG, remarks="직원끼리: 보호자 연락")
+    record = json.loads(sheet.with_suffix(".json").read_text(encoding="utf-8"))
+    record.update(filed="D:/보관/x", capture=[{"ok": False}])
+    sheet.with_suffix(".json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    outcome = send_sheet(sheet, HONG, DAY, Settings(cap_url=receiver.url, cap_key=KEY))
+
+    assert outcome["ok"] and "data" not in outcome     # this receiver does not say it kept it
+    (sent,) = receiver.received
+    assert sent["exam"] == "hearing" and sent["file"] == sheet.read_bytes()
+    data = json.loads(sent["data"])
+    assert (data["exam"], data["format"], data["patient"]["chart_no"]) == ("hearing", 1, "00512")
+    assert data["tone"]["curves"] and not set(data) & {"remarks", "capture", "filed", "filed_from"}
+    assert "보호자" not in sent["data"]
+
+
+def test_a_tympanometry_sheet_goes_alone(tmp_path, receiver):
+    sheet = save_result(BOTH, tmp_path, datetime(2026, 11, 26, 21, 12, 5), HONG)
+    send_sheet(sheet, HONG, DAY, Settings(cap_url=receiver.url, cap_key=KEY))
+    (sent,) = receiver.received
+    assert "data" not in sent
+
+
+def test_what_a_receiver_that_keeps_raw_data_says_is_noted(tmp_path):
+    from tsm300.hearing.record import HearingResult, Part
+    from tsm300.hearing import protocol as p
+    from tsm300.hearing.samples import tonal
+
+    result = HearingResult((Part(p.parse_packet(tonal({"Ac R": ({1000: 40}, {})}))),))
+    sheet = save_result(result, tmp_path, datetime(2026, 11, 26, 21, 12, 5), HONG)
+    given = []
+
+    def keeps_it(path, details, day, exam, url, key, raw=None):
+        given.append(raw)
+        return {"ok": True, "id": "9", "imageDataName": "66000_20261126_순음청력.jpg", "chartId": "66000",
+                "data": "saved"}
+
+    outcome = send_sheet(sheet, HONG, DAY, Settings(cap_url="192.0.2.1", cap_key=KEY), send=keeps_it)
+    assert outcome["data"] == "saved" and json.loads(given[0])["exam"] == "hearing"

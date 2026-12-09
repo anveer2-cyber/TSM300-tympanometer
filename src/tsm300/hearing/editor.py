@@ -24,8 +24,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .. import theme
 from ..patient import Patient
-from ..report import LEFT_EAR, RIGHT_EAR, wrap_note
+from ..report import wrap_note
 from . import edits
 from .protocol import HF_FREQUENCIES, TONE_FREQUENCIES, ToneCurve
 from .pta import average
@@ -39,12 +40,15 @@ SPEECH_KINDS = ("Ac", "Bc", "Spkr", "SpkrA")
 HIGH_FREQUENCY_ROWS = ("Ac", "Spkr")
 USUAL_FREQUENCIES = tuple(frequency for frequency in TONE_FREQUENCIES if frequency <= 8000)
 EXTRA_FREQUENCIES = tuple(frequency for frequency in TONE_FREQUENCIES if frequency > 8000)
-EARS = (("R", "오른쪽 (R)", RIGHT_EAR), ("L", "왼쪽 (L)", LEFT_EAR))
+EARS = (("R", "오른쪽 (R)", "right"), ("L", "왼쪽 (L)", "left"))
+"""Each ear's key, name and colour in the window (the theme's ear colours, which read on a dark window)."""
 EARLIEST_TEST = datetime(2000, 1, 1)
 
-BAD_CELL = QColor("#f9d6d2")
-AVERAGE_CELL = QColor("#f3f3f3")
-SECONDARY = QColor("#666666")
+
+
+def bad_cell() -> QColor:
+    """A cell whose value cannot be read."""
+    return theme.color("bad_cell")
 
 HOW_TO = ("칸을 누르고 dB 값을 칩니다. Tab 이나 Enter 로 옆 칸으로 갑니다. Delete 로 지웁니다.\n"
           "무반응: 숫자 뒤에 n (90n → 90↓). 칸을 골라 오른쪽 클릭해도 됩니다.\n"
@@ -143,7 +147,7 @@ class Grid(QTableWidget):
         for row in range(self.rowCount()):
             for column in range(self.columnCount()):
                 if self.editable(row, column):
-                    self.item(row, column).setBackground(QBrush(BAD_CELL) if (row, column) in bad else QBrush())
+                    self.item(row, column).setBackground(QBrush(bad_cell()) if (row, column) in bad else QBrush())
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.state() != QAbstractItemView.State.EditingState:
@@ -174,14 +178,14 @@ class ToneGrid(Grid):
             labels += [KIND_NAMES[kind], "  차폐"]
         self.setVerticalHeaderLabels(labels)
         for row in range(1, self.rowCount(), 2):
-            self.verticalHeaderItem(row).setForeground(QBrush(SECONDARY))
+            self.verticalHeaderItem(row).setForeground(QBrush(theme.color("faint")))
         if with_average:
             column = len(frequencies)
             self.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
             for row in range(self.rowCount()):
                 item = self.item(row, column)
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                item.setBackground(QBrush(AVERAGE_CELL))
+                item.setBackground(QBrush(theme.color("average")))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
         self.itemChanged.connect(self._item_changed)
@@ -335,7 +339,7 @@ class SpeechGrid(Grid):
             try:
                 changes[(SRT, self.ear, self.kind, 0)] = edits.srt(text)
             except edits.CellError as error:
-                self.srt_edit.setStyleSheet(f"background: {BAD_CELL.name()};")
+                self.srt_edit.setStyleSheet(f"background: {bad_cell().name()};")
                 problems.append(Problem(f"{where} SRT: {error}", self.srt_edit))
         return changes, problems
 
@@ -373,15 +377,15 @@ class HearingEditor(QDialog):
             self.patient_check.setVisible(False)
             self.patient_note.setText(f"{who(patient)} 환자 결과지의 검사 값을 고칩니다." if not patient.is_empty
                                       else "환자 정보 없는 결과지의 검사 값을 고칩니다.")
-            self.patient_note.setStyleSheet("font-size: 15px; font-weight: 700;")
+            self.patient_note.setStyleSheet("font-size: 16px; font-weight: 700;")
         elif patient.is_empty:
             self.patient_check.setVisible(False)
             self.patient_note.setText("환자를 고르지 않았습니다. 환자 정보 없이 결과지를 만듭니다. "
                                       "만든 뒤 환자 정보를 넣고 [이 환자 정보로 저장]을 누르세요.")
-            self.patient_note.setStyleSheet("color: #b3261e;")
+            theme.mark(self.patient_note, tone="bad")
         else:
             self.patient_check.setText(f"{who(patient)} 환자의 검사입니다")
-            self.patient_check.setStyleSheet("font-size: 15px; font-weight: 700;")
+            self.patient_check.setStyleSheet("font-size: 16px; font-weight: 700;")
             self.patient_check.setChecked(patient_is_new)
             self.patient_check.toggled.connect(self._show_patient_note)
         layout.addWidget(self.patient_check)
@@ -412,11 +416,12 @@ class HearingEditor(QDialog):
 
         self.problem_label = QLabel()
         self.problem_label.setWordWrap(True)
-        self.problem_label.setStyleSheet("color: #8c1d18; background: #fdecea; padding: 6px 10px; border-radius: 6px;")
+        self.problem_label.setProperty("banner", "bad")
         self.problem_label.setVisible(False)
         layout.addWidget(self.problem_label)
         buttons = QDialogButtonBox()
         self.save_button = buttons.addButton("저장", QDialogButtonBox.ButtonRole.AcceptRole)
+        theme.mark(self.save_button, kind="primary")
         self.cancel_button = buttons.addButton("취소", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -430,7 +435,7 @@ class HearingEditor(QDialog):
         layout.addWidget(_note(how_to))
         for ear, name, color in EARS:
             heading = QLabel(name)
-            heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {color};")
+            heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {theme.C[color]};")
             layout.addWidget(heading)
             layout.addWidget(grids[ear])
         layout.addStretch(1)
@@ -451,7 +456,7 @@ class HearingEditor(QDialog):
                 grid = self.speech_grids[(ear, kind)]
                 side = QGridLayout()
                 heading = QLabel(name)
-                heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {color};")
+                heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {theme.C[color]};")
                 side.addWidget(heading, 0, 0)
                 srt_row = QHBoxLayout()
                 srt_row.addWidget(QLabel("SRT"))
@@ -473,7 +478,7 @@ class HearingEditor(QDialog):
         grid = QGridLayout()
         for column, (_, name, color) in enumerate(EARS, start=1):
             heading = QLabel(name)
-            heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {color};")
+            heading.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {theme.C[color]};")
             grid.addWidget(heading, 0, column)
         self.tinnitus_fields: dict[tuple[str, str], QWidget] = {}
         for row, item in enumerate(TINNITUS_ITEMS, start=1):
@@ -527,7 +532,7 @@ class HearingEditor(QDialog):
         self.note_edit.textChanged.connect(self._show_note_hint)
         form.addRow("메모", self.note_edit)
         self.note_hint = QLabel()
-        self.note_hint.setStyleSheet("color: #b3261e;")
+        self.note_hint.setProperty("tone", "warn")
         form.addRow("", self.note_hint)
         self.remarks_edit = QPlainTextEdit(self._remarks)
         self.remarks_edit.setFixedHeight(96)
@@ -621,18 +626,18 @@ class HearingEditor(QDialog):
         if not self._new or self._patient.is_empty:
             return
         if self.patient_check.isChecked():
-            text, color = "이 환자의 결과로 저장합니다.", "#666666"
+            text, color = "이 환자의 결과로 저장합니다.", "plain"
         elif self._patient_is_new:
-            text, color = "체크하지 않으면 환자 정보 없이 저장합니다.", "#b3261e"
+            text, color = "체크하지 않으면 환자 정보 없이 저장합니다.", "bad"
         else:
             text, color = ("화면의 환자 정보는 앞 검사에 쓴 것입니다. 같은 환자의 검사면 위에 체크하세요. "
-                           "체크하지 않으면 환자 정보 없이 저장합니다."), "#b3261e"
+                           "체크하지 않으면 환자 정보 없이 저장합니다."), "bad"
         self.patient_note.setText(text)
-        self.patient_note.setStyleSheet(f"color: {color};")
+        theme.mark(self.patient_note, tone=color)
 
 
 def _note(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
-    label.setStyleSheet("color: #666666;")
+    label.setProperty("role", "muted")
     return label

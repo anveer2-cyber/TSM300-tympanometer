@@ -349,10 +349,15 @@ class SeenTests:
         return set(seen) if isinstance(seen, dict) else set()
 
     def add(self, fingerprints, sheet: str = "", when: datetime | None = None) -> None:
-        """Notes the tests as saved. Raises OSError when the file cannot be written."""
+        """Notes the tests as saved. Raises OSError when the file cannot be read or written: a file
+        that is there but cannot be read just now must not be written over, which would forget every
+        test saved before. A damaged one is put aside and started again."""
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            saved = {}
+        except ValueError:
+            os.replace(self.path, self.path.with_name(self.path.name + ".damaged"))
             saved = {}
         seen = saved.get("seen") if isinstance(saved, dict) and isinstance(saved.get("seen"), dict) else {}
         stamp = (when or datetime.now()).isoformat(timespec="seconds")

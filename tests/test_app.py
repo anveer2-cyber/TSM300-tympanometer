@@ -2,6 +2,7 @@
 
 import gc
 import json
+import shutil
 import os
 import sys
 import time
@@ -474,7 +475,7 @@ def test_a_refused_sheet_says_why_and_can_be_sent_again(qapp, results):
 
     assert window.capture_label.text() == (
         "⚠ 상쾌한캡처에 보내지 못했습니다: 상쾌한캡처에 연결하지 못했습니다 (connect). "
-        "잠시 뒤 [상쾌한캡처로 보내기]를 눌러 다시 보낼 수 있습니다.")
+        "1분마다 저절로 다시 보냅니다. 바로 보내려면 [상쾌한캡처로 보내기]를 누르세요.")
     assert window.send_button.isEnabled()
 
     sender.outcome = {"ok": True, "duplicate": False, "id": "1", "imageDataName": "66001_20261126_중이검사.jpg"}
@@ -2023,6 +2024,8 @@ def test_a_clinic_changed_while_a_sheet_is_on_its_way_reaches_it_only_if_it_did_
         done(work(), None)
 
         assert record_of(folder, "20261126_211205_12345")["clinic"]["name"] == ("" if arrives else "바른이비인후과의원")
+        assert len(window._unsent) == (0 if arrives else 1)     # tried again every minute (not this test's business)
+        window._unsent.clear()
 
 
 def test_a_patient_question_answered_after_another_result_took_the_screen_changes_nothing(qapp, results):
@@ -2546,3 +2549,140 @@ def test_remarks_that_could_not_be_saved_are_kept_and_put_back_when_their_sheet_
     assert window.remarks_edit.toPlainText() == "놓치면 안 되는 특이사항" and window.note_button.isEnabled()
     window.note_button.click()
     assert record_of(results, "20261126_211205_12345")["remarks"] == "놓치면 안 되는 특이사항"
+
+
+# ----- found when the whole flow was reviewed (2026-12-09) --------------------------------------
+
+def test_a_new_chart_number_typed_over_a_patient_clears_that_patients_details(qapp, results):
+    window = open_window(qapp, results, source=FakeRecords(failing=True))
+    window.set_patient(LEE)
+    window.handle_event(BOTH)
+
+    window.chart_edit.selectAll()
+    type_text(window.chart_edit, "12345")         # the next patient; the lookup fails
+    window.chart_edit.returnPressed.emit()
+    assert (window.name_edit.text(), window.sex_combo.currentText(), window.birth_edit.text()) == ("", "", "")
+
+    window.handle_event(LEFT_ONLY)
+    assert record_of(results, "20261126_211205_12345")["patient"]["name"] == ""   # never 이두리 under 12345
+
+
+def test_a_chart_number_only_corrected_keeps_the_details_typed(qapp, results):
+    window = open_window(qapp, results)
+    window.set_patient(Patient("1234", "김하나", "여", date(1980, 1, 31)))
+    window.chart_edit.end(False)
+    type_text(window.chart_edit, "5")              # 1234 → 12345: the same patient, a digit was missing
+    assert (window.chart_edit.text(), window.name_edit.text()) == ("12345", "김하나")
+
+
+def test_an_answer_to_an_earlier_lookup_is_not_offered(qapp, results):
+    asked = []
+    later = []
+    window = open_window(qapp, results, source=FakeRecords(), confirm_patient=lambda patient: asked.append(patient),
+                         background=lambda owner, work, done: later.append((work, done)))
+    type_text(window.chart_edit, "67890")
+    window.find_patient()
+    window.chart_edit.clear()
+    type_text(window.chart_edit, "12345")
+    work, done = later.pop(0)
+    done(work(), None)                             # 이두리, for a number no longer in the box
+    assert asked == []
+
+
+def test_a_sheet_that_could_not_be_sent_is_sent_again_and_closing_first_asks(qapp, results):
+    sender = FakeSender()
+    sender.outcome = {"ok": False, "code": "connect", "error": "연결할 수 없습니다", "retry": True}
+    asked = []
+    window = open_window(qapp, results, settings=SENDING, send=sender,
+                         confirm=lambda question: asked.append(question) or False)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window.set_patient(LEE)
+    window._now = lambda: datetime(2026, 11, 26, 21, 13, 0)
+    window.handle_event(LEFT_ONLY)
+    assert len(sender.sent) == 2 and len(window._unsent) == 2
+
+    window.close()
+    assert window.isVisible() and "아직 다 보내지 못한 결과지가 2건" in asked[-1]
+
+    sender.outcome = {"ok": True, "duplicate": False, "id": "1", "imageDataName": "x.jpg", "chartId": ""}
+    window._retry_unsent()                         # what the minute's timer does
+    assert [name for name, _, _ in sender.sent[2:]] == ["20261126_211205_12345.jpg", "20261126_211300_67890.jpg"]
+    assert window._unsent == [] and window._in_capture()
+
+
+def test_a_refusal_that_needs_a_person_is_not_sent_again_by_itself(qapp, results):
+    sender = FakeSender()
+    sender.outcome = {"ok": False, "code": "patient_mismatch", "error": "이름이 다릅니다", "retry": False}
+    window = open_window(qapp, results, settings=SENDING, send=sender)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window._retry_unsent()
+    assert len(sender.sent) == 1 and window._unsent == []
+
+
+def test_a_sheet_that_arrived_is_not_called_lost_when_its_record_cannot_be_written(qapp, results, monkeypatch):
+    from tsm300 import records
+
+    def held(sheet, outcome):
+        raise PermissionError("다른 프로그램이 파일을 쓰고 있습니다")
+
+    monkeypatch.setattr(records, "note_sending", held)
+    outcome = records.send_sheet(DATA / "both_ears.bin", KIM, WHEN.date(), SENDING, "",
+                                 send=lambda *args, **kwargs: {"id": "7", "imageDataName": "a.jpg", "chartId": "1"})
+    assert outcome["ok"] and outcome["id"] == "7"
+
+
+def test_corrections_that_could_not_be_saved_are_saved_later_or_asked_about_on_closing(qapp, results, monkeypatch):
+    from tsm300 import app as app_module
+    asked = []
+    window = open_window(qapp, results, confirm=lambda question: asked.append(question) or False)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    first = window._sheet
+    window.note_edit.setPlainText("오른쪽 다시")
+    real_save = app_module.save_result
+
+    def locked(*args, **kwargs):
+        if kwargs.get("replacing") == first:
+            raise PermissionError("그림 보기 프로그램이 파일을 잡고 있습니다")
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "save_result", locked)
+    window.set_patient(LEE)
+    window.handle_event(LEFT_ONLY)
+    assert [sheet for sheet, *_ in window._lost] == [first]
+
+    window.close()
+    assert window.isVisible() and "고치던" in asked[-1]
+
+    monkeypatch.setattr(app_module, "save_result", real_save)
+    window._retry_unsent()                         # the minute's timer: the viewer has been closed
+    assert window._lost == [] and record_of(results, first.stem)["note"] == "오른쪽 다시"
+
+
+def test_the_orders_error_stays_while_results_come_in(qapp, results):
+    window = open_window(qapp, results, source=FakeRecords(failing=True))
+    assert "가져오지 못했습니다" in window.orders_note.text()
+    window.handle_event(BOTH)
+    assert "가져오지 못했습니다" in window.orders_note.text()
+
+
+def test_opening_a_copy_on_a_backup_drive_leaves_it_there(qapp, results, tmp_path):
+    window = open_window(qapp, results, settings=READY)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window.file_button.click()
+    filed = Path(window._filed)
+    backup = tmp_path / "USB" / filed.parent.name
+    backup.mkdir(parents=True)
+    for suffix in (".jpg", ".json", ".bin"):
+        shutil.copyfile(filed.with_suffix(suffix), backup / (filed.name + suffix))
+    for path in results.glob("*"):
+        if path.is_file():
+            path.unlink()                         # a new PC: the results folder has none of it
+
+    window.open_result(backup / (filed.name + ".json"))
+
+    assert sorted(path.name for path in backup.iterdir()) == sorted(filed.name + suffix for suffix in (".bin", ".jpg", ".json"))
+    assert window._sheet.parent == results

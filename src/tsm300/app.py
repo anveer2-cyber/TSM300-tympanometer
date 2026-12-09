@@ -12,17 +12,17 @@ from pathlib import Path
 from typing import Callable
 
 import serial
-from PySide6.QtCore import QDateTime, QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPixmap
+from PySide6.QtCore import QDateTime, QEvent, QLockFile, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPixmap
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFileDialog,
-    QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import __version__, links
+from . import __version__, links, theme
 from . import update as update_module
 from . import settings as settings_file
 from .archive import archive_directory, file_result, filed_sheet, refresh_copy
@@ -51,9 +51,11 @@ OUTPUT_LABEL_WITHOUT_SENDING = "출력 (인쇄 + 보관)"
 EDITED_AFTER_SENDING = "edited"
 ORDER_COLUMNS = ("접수", "차트번호", "이름", "나이·성별", "진료실", "검사")
 ORDERS_REFRESH_MS = 30_000
+RETRY_SEND_MS = 60_000
 EARLIEST_TEST = datetime(2000, 1, 1)
 PORT_SEARCH_MS = 3_000
-DONE_INK = QColor("#9a9a9a")
+NOT_CONNECTED = "포트에 연결하지 않았습니다."
+TYMP, HEARING_DEVICE = "tymp", "hearing"
 NO_PORT = "시리얼 포트를 찾지 못했습니다. USB-시리얼 케이블을 꽂으면 자동으로 연결합니다."
 NO_CLINIC_HINT = "결과지에 인쇄할 병원 이름이 비어 있습니다. [설정] → 병원 정보에서 넣어 주세요."
 ALREADY_RUNNING = "TSM300 이 이미 켜져 있습니다.\n작업 표시줄에서 열려 있는 창을 찾아 주세요."
@@ -61,6 +63,8 @@ HEARING_LABEL = "청력검사기에서 받기"
 WAITING_WITH_HEARING = ("검사 결과를 기다리는 중입니다. 임피던스는 검사 후 장비의 → 키를, "
                         "청력검사는 검사를 마친 뒤 [청력검사기에서 받기]를 누르세요.")
 HEARING_PROGRESS_MS = 200
+SIDE_WIDTH, RIGHT_WIDTH = 340, 306
+"""The left (orders, patient) and right (corrections, output) columns; the sheet takes the rest."""
 VALUES_LABEL = "검사 값 고치기..."
 MANUAL_LABEL = "직접 입력..."
 REMARKS_LABEL = "특이사항 (결과지에 안 나옴)"
@@ -146,18 +150,27 @@ class NoWheel(QObject):
 
 
 class SheetPreview(QLabel):
-    """Shows the saved sheet scaled to whatever room the window gives it."""
+    """Shows the saved sheet scaled to whatever room the window gives it, as a page lying on a desk.
+    With no sheet yet it says where results come from."""
+
+    MARGIN = 18
 
     def __init__(self) -> None:
         super().__init__()
         self._sheet = QPixmap()
+        self._empty: tuple[str, str] = ("", "")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.setStyleSheet("background: #e9e9e9; border-radius: 6px;")
+        self.setMinimumHeight(120)
 
     def show_sheet(self, path: Path | None) -> None:
         self._sheet = QPixmap(str(path)) if path else QPixmap()
         self._rescale()
+
+    def set_empty_text(self, title: str, detail: str) -> None:
+        if (title, detail) != self._empty:
+            self._empty = (title, detail)
+            self.update()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -168,11 +181,65 @@ class SheetPreview(QLabel):
             self.clear()
             return
         ratio = self.devicePixelRatioF()
-        room = (self.size() - QSize(24, 24)) * ratio
+        room = (self.size() - QSize(2 * self.MARGIN, 2 * self.MARGIN)) * ratio
+        if room.width() <= 0 or room.height() <= 0:
+            return
         scaled = self._sheet.scaled(room, Qt.AspectRatioMode.KeepAspectRatio,
                                     Qt.TransformationMode.SmoothTransformation)
         scaled.setDevicePixelRatio(ratio)
         self.setPixmap(scaled)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.color("desk"))
+        painter.drawRoundedRect(QRectF(self.rect()), 10, 10)
+        page = self.pixmap()
+        if page is not None and not page.isNull():
+            size = page.deviceIndependentSize().toSize()
+            x, y = (self.width() - size.width()) // 2, (self.height() - size.height()) // 2
+            for spread, alpha in ((7, 18), (4, 30), (2, 46)):  # a soft shadow under the page
+                painter.setBrush(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(QRectF(x - spread + 1, y - spread + 3, size.width() + 2 * spread - 2,
+                                               size.height() + 2 * spread - 2), spread, spread)
+            painter.drawPixmap(x, y, page)
+        else:
+            title, detail = self._empty
+            painter.setPen(theme.color("muted"))
+            font = QFont(self.font())
+            font.setPixelSize(16)
+            font.setBold(True)
+            painter.setFont(font)
+            middle = self.height() // 2
+            painter.drawText(QRect(0, middle - 40, self.width(), 26), int(Qt.AlignmentFlag.AlignCenter), title)
+            font.setPixelSize(13)
+            font.setBold(False)
+            painter.setFont(font)
+            painter.setPen(theme.color("faint"))
+            painter.drawText(QRect(24, middle - 8, self.width() - 48, 80),
+                             int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
+                             detail)
+        painter.end()
+
+
+class ToneLabel(theme.Wrap):
+    """A message whose colour follows its first mark (✔ well, ⚠ not), shown only while it says something.
+
+    ``look`` is ``banner`` for a coloured band or ``tone`` for coloured words; ``fixed`` keeps one tone."""
+
+    def __init__(self, look: str = "tone", fixed: str = "", hide_empty: bool = True, plain: str = "plain") -> None:
+        self._look, self._fixed, self._hide_empty, self._plain = look, fixed, hide_empty, plain
+        super().__init__()
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setText("")
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt's name
+        super().setText(text)
+        tone = self._fixed or theme.tone_of(text)
+        theme.mark(self, **{self._look: self._plain if tone == "plain" else tone})
+        if self._hide_empty:
+            self.setVisible(bool(text))
 
 
 class PatientConfirm(QDialog):
@@ -181,18 +248,19 @@ class PatientConfirm(QDialog):
     def __init__(self, parent: QWidget, patient: Patient, today) -> None:
         super().__init__(parent)
         self.setWindowTitle("환자 확인")
+        self.setMinimumWidth(380)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 22, 28, 18)
-        layout.addWidget(QLabel("이 환자가 맞습니까?"))
-        name = QLabel(patient.name)
-        name.setStyleSheet("font-size: 26pt; font-weight: 700;")
-        layout.addWidget(name)
-        chart = QLabel(f"차트번호 {patient.chart_no}")
-        chart.setStyleSheet("font-size: 20pt;")
-        layout.addWidget(chart)
-        layout.addWidget(QLabel(_details(patient, today)))
+        layout.setContentsMargins(28, 24, 28, 20)
+        layout.setSpacing(6)
+        layout.addWidget(theme.label("이 환자가 맞습니까?", "muted"))
+        layout.addSpacing(6)
+        layout.addWidget(theme.label(patient.name, "big"))
+        layout.addWidget(theme.label(f"차트번호 {patient.chart_no}", "bigger"))
+        layout.addWidget(theme.label(_details(patient, today), "muted"))
+        layout.addSpacing(12)
         buttons = QDialogButtonBox()
         yes = buttons.addButton("맞습니다 (Enter)", QDialogButtonBox.ButtonRole.AcceptRole)
+        theme.mark(yes, kind="primary")
         buttons.addButton("아니요 (Esc)", QDialogButtonBox.ButtonRole.RejectRole)
         yes.setDefault(True)
         buttons.accepted.connect(self.accept)
@@ -211,15 +279,17 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent: QWidget | None, settings: Settings, background: Background = run_in_background,
                  ports: Callable[[], list] = available_ports, fixed_folder: Path | None = None,
-                 hearing_opener: Callable[[str], Callable[[], object]] = hearing_device.opener_for) -> None:
+                 hearing_opener: Callable[[str], Callable[[], object]] = hearing_device.opener_for,
+                 hearing_busy: bool = False) -> None:
         super().__init__(parent)
+        self._hearing_busy = hearing_busy
         self._original = settings
         self._background = background
         self._ports = ports
         self._fixed_folder = fixed_folder
         self._hearing_opener = hearing_opener
         self.setWindowTitle("설정")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(720)
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -228,13 +298,11 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._lookup_tab(settings), "환자 조회")
         self.tabs.addTab(self._capture_tab(settings), "상쾌한캡처")
         self.tabs.addTab(self._hearing_tab(settings), "청력검사기")
-        self.tabs.addTab(self._about_tab(), "프로그램 정보")
-        self.problem_label = QLabel()
-        self.problem_label.setWordWrap(True)
-        self.problem_label.setStyleSheet("color: #b3261e;")
+        self.tabs.addTab(self._about_tab(settings), "프로그램 정보")
+        self.problem_label = ToneLabel("tone", fixed="bad", hide_empty=False)
         layout.addWidget(self.problem_label)
         buttons = QDialogButtonBox()
-        buttons.addButton("저장", QDialogButtonBox.ButtonRole.AcceptRole)
+        theme.mark(buttons.addButton("저장", QDialogButtonBox.ButtonRole.AcceptRole), kind="primary")
         buttons.addButton("취소", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -368,6 +436,9 @@ class SettingsDialog(QDialog):
         self.hearing_result = QLabel()
         self.hearing_result.setWordWrap(True)
         self.hearing_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        if self._hearing_busy:  # two openings of one device at once would spoil the reading under way
+            self.hearing_test_button.setEnabled(False)
+            self.hearing_result.setText("지금 청력검사기에서 받는 중이라 시험할 수 없습니다. 받기가 끝난 뒤 해 주세요.")
         form.addRow(self.hearing_test_button, self.hearing_result)
         form.addRow(_note(
             "켜면 창 위쪽에 [청력검사기에서 받기]가 생깁니다. 순음 · 어음 · 음장 검사를 기기에 저장한 뒤 누르면 "
@@ -381,9 +452,17 @@ class SettingsDialog(QDialog):
             "[연결 시험]은 기기에게 누구인지 묻기만 합니다."))
         return tab
 
-    def _about_tab(self) -> QWidget:
+    def _about_tab(self, settings: Settings) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        look = QFormLayout()
+        self.theme_combo = QComboBox()
+        for value, name in theme.NAMES.items():
+            self.theme_combo.addItem(name, value)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(settings.theme)))
+        look.addRow("화면 색", self.theme_combo)
+        layout.addLayout(look)
+        layout.addSpacing(8)
         folder = settings_file.settings_directory()
         about = QLabel(
             f"TSM300 v{__version__}\n"
@@ -420,6 +499,7 @@ class SettingsDialog(QDialog):
             hearing_on=self.hearing_on_check.isChecked(),
             hearing_link=self.hearing_link_combo.currentData(),
             hearing_log=self.hearing_log_check.isChecked(),
+            theme=self.theme_combo.currentData() or theme.DARK,
         )
 
     def accept(self) -> None:
@@ -524,7 +604,7 @@ def _full_path(typed: str) -> str:
 def _note(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
-    label.setStyleSheet("color: #666666;")
+    label.setProperty("role", "muted")
     return label
 
 
@@ -540,8 +620,9 @@ class HearingReceiveDialog(QDialog):
     TEST, AIDED, ORDER = range(3)
 
     def __init__(self, parent: QWidget | None, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
-                 received_at: datetime) -> None:
+                 received_at: datetime, moved_to: Patient | None = None) -> None:
         super().__init__(parent)
+        self._moved_to = moved_to
         self._download = fetched.download
         self._seen = seen
         self._patient = patient
@@ -560,11 +641,13 @@ class HearingReceiveDialog(QDialog):
         if patient.is_empty:
             self.patient_check.setVisible(False)
             self.patient_note.setText("환자를 고르지 않았습니다. 환자 정보 없이 결과지를 만듭니다. "
-                                      "만든 뒤 환자 정보를 넣고 [이 환자 정보로 저장]을 누르세요.")
-            self.patient_note.setStyleSheet("color: #b3261e;")
+                                      "만든 뒤 환자 정보를 넣고 [이 환자 정보로 저장]을 누르세요."
+                                      + (f"\n받는 동안 고른 {_who(moved_to)} 환자는 다음 검사에 씁니다."
+                                         if moved_to is not None and not moved_to.is_empty else ""))
+            theme.mark(self.patient_note, tone="bad")
         else:
             self.patient_check.setText(f"{_who(patient)} 환자의 검사입니다")
-            self.patient_check.setStyleSheet("font-size: 15px; font-weight: 700;")
+            self.patient_check.setStyleSheet("font-size: 16px; font-weight: 700;")
             self.patient_check.setChecked(patient_is_new)
             self.patient_check.toggled.connect(self._show_patient_note)
         layout.addWidget(self.patient_check)
@@ -582,7 +665,7 @@ class HearingReceiveDialog(QDialog):
         warnings = fetched.warnings
         self.warning_label = QLabel("\n".join(f"⚠ {text}" for text in warnings))
         self.warning_label.setWordWrap(True)
-        self.warning_label.setStyleSheet("color: #8c1d18;")
+        theme.mark(self.warning_label, tone="warn")
         self.warning_label.setVisible(bool(warnings))
         layout.addWidget(self.warning_label)
 
@@ -602,12 +685,11 @@ class HearingReceiveDialog(QDialog):
             "이 환자의 검사에 체크하세요. 체크한 검사가 결과지 한 장이 됩니다 (순음 + 어음 + 고주파).\n"
             "보청기를 끼고 한 음장검사는 [보청기 착용]에 체크하면 같은 결과지에 '음장 보청기'로 들어갑니다.\n"
             f"검사일시는 받은 시각({received_at:%Y-%m-%d %H:%M})으로 적습니다. 다르면 만든 뒤 [화면의 결과지 고치기]에서 고칩니다."))
-        self.problem_label = QLabel()
-        self.problem_label.setWordWrap(True)
-        self.problem_label.setStyleSheet("color: #b3261e;")
+        self.problem_label = ToneLabel("tone", fixed="bad", hide_empty=False)
         layout.addWidget(self.problem_label)
         buttons = QDialogButtonBox()
         self.ok_button = buttons.addButton("결과지 만들기", QDialogButtonBox.ButtonRole.AcceptRole)
+        theme.mark(self.ok_button, kind="hearing")
         buttons.addButton("취소", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -670,15 +752,21 @@ class HearingReceiveDialog(QDialog):
     def _show_patient_note(self) -> None:
         if self._patient.is_empty:
             return
+        moved = self._moved_to
         if self.patient_check.isChecked():
-            text, color = "체크한 검사를 이 환자의 결과로 저장합니다.", "#666666"
+            text, color = "체크한 검사를 이 환자의 결과로 저장합니다.", "plain"
+        elif moved is not None:
+            later = (f" {_who(moved)} 환자는 다음 검사에 그대로 씁니다." if not moved.is_empty else "")
+            text, color = (f"[받기]를 누를 때는 {_who(self._patient)} 환자였는데, 받는 동안 화면의 환자가 "
+                           f"{_who(moved) or '빈 칸'}(으)로 바뀌었습니다. {_who(self._patient)} 환자의 검사가 맞으면 "
+                           f"위에 체크하세요. 체크하지 않으면 환자 정보 없이 저장합니다.{later}"), "bad"
         elif self._patient_is_new:
-            text, color = "체크하지 않으면 환자 정보 없이 저장합니다.", "#b3261e"
+            text, color = "체크하지 않으면 환자 정보 없이 저장합니다.", "bad"
         else:
             text, color = ("화면의 환자 정보는 앞 검사에 쓴 것입니다. 같은 환자의 검사면 위에 체크하세요. "
-                           "체크하지 않으면 환자 정보 없이 저장합니다."), "#b3261e"
+                           "체크하지 않으면 환자 정보 없이 저장합니다."), "bad"
         self.patient_note.setText(text)
-        self.patient_note.setStyleSheet(f"color: {color};")
+        theme.mark(self.patient_note, tone=color)
 
     def _show_all(self, shown: bool) -> None:
         if not shown:  # what can no longer be seen must not go on the sheet unseen
@@ -713,7 +801,7 @@ class HearingReceiveDialog(QDialog):
                 else:
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
                 if not fresh or not type_of(test):
-                    item.setForeground(self.TEST, DONE_INK)
+                    item.setForeground(self.TEST, theme.color("faint"))
                 heading.addChild(item)
                 self._items[key] = item
             heading.setExpanded(True)
@@ -878,7 +966,7 @@ class MainWindow(QMainWindow):
         self._confirm_patient = confirm_patient or self._ask_patient
         self._background = background
         self._send = send
-        self._connection = "포트에 연결하지 않았습니다."
+        self._connection = NOT_CONNECTED
         self._measurement: Measurement | None = None
         self._received_at: datetime | None = None
         self._sheet: Path | None = None
@@ -889,7 +977,9 @@ class MainWindow(QMainWindow):
         self._sheet_clinic = self._settings.clinic
         self._problem = ""
         self._problem_is_about_edits = False
-        self._lost: tuple[Path, str, datetime, str] | None = None
+        self._lost: list[tuple[Path, str, datetime, str]] = []
+        """Corrections (sheet, memo, test time, remarks) that could not be saved when another result
+        took the screen. Saved again every minute, put back when the sheet is opened again."""
         self._last_save_error = ""
         self._filed = ""
         self._filing_problem = ""
@@ -911,14 +1001,31 @@ class MainWindow(QMainWindow):
         self._hearing_waiting = 0
         """Seconds left to wait for the audiometer to answer: the operator may still have to press Connect to PC."""
         self._hearing_text = ""
+        self._hearing_log: Path | None = None
+        """The byte log of the last reading of the audiometer, opened by [기록 열기]."""
+        self._last: dict[str, tuple[datetime, Patient] | None] = {TYMP: None, HEARING_DEVICE: None}
+        """When each device's last result came in this session, and whose it was then."""
+        self._orders_failed = False
+        self._orders_error = ""
+        self._filled = Patient()
+        """The patient put in the form whole (from the records, or as a result was saved for them)."""
+        self._hearing_for: tuple[Patient, bool] = (Patient(), False)
+        self._hearing_moved: Patient | None = None
+        """The patient in the form when [청력검사기에서 받기] was pressed, and whether they were new then."""
+        self._unsent: list[Path] = []
+        """Sheets that could not be sent to 상쾌한캡처 just now and are tried again every minute."""
         self._no_wheel = NoWheel(self)
         self.setWindowTitle(f"TSM-300 임피던스 청력검사 v{__version__}")
-        self.resize(1240, 840)
+        self.resize(1360, 860)
         self._build()
         self._orders_timer = QTimer(self)
         self._orders_timer.setInterval(ORDERS_REFRESH_MS)
         self._orders_timer.timeout.connect(self.refresh_orders)
         self._orders_timer.start()
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setInterval(RETRY_SEND_MS)
+        self._retry_timer.timeout.connect(self._retry_unsent)
+        self._retry_timer.start()
         self._hearing_timer = QTimer(self)
         self._hearing_timer.setInterval(HEARING_PROGRESS_MS)
         self._hearing_timer.timeout.connect(self._show_hearing)
@@ -931,9 +1038,15 @@ class MainWindow(QMainWindow):
     def _build(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
-        columns = QHBoxLayout(central)
-        columns.setContentsMargins(14, 14, 14, 14)
-        columns.setSpacing(14)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_top())
+
+        body = QHBoxLayout()
+        body.setContentsMargins(16, 14, 16, 14)
+        body.setSpacing(14)
+        outer.addLayout(body, stretch=1)
 
         side = QVBoxLayout()
         side.setContentsMargins(0, 0, 0, 0)
@@ -941,203 +1054,324 @@ class MainWindow(QMainWindow):
         self.orders_box = self._build_orders()
         side.addWidget(self.orders_box, stretch=1)
         side.addWidget(self._build_patient_form())
-        side.addWidget(self._build_note())
         self._side_filler = QWidget()
         self._side_filler.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         side.addWidget(self._side_filler)
         side_holder = QWidget()
         side_holder.setLayout(side)
-        side_holder.setFixedWidth(430)
-        columns.addWidget(side_holder)
+        side_holder.setFixedWidth(SIDE_WIDTH)
+        body.addWidget(side_holder)
 
         main = QVBoxLayout()
         main.setSpacing(10)
-        top = QHBoxLayout()
-        self.connection_label = QLabel(self._connection)
-        self.connection_label.setStyleSheet("color: #666666;")
-        top.addWidget(self.connection_label, stretch=1)
-        self.hearing_button = QPushButton(HEARING_LABEL)
-        self.hearing_button.setStyleSheet("font-weight: 700; padding: 6px 14px;")
-        self.hearing_button.setToolTip("청력검사기(MRS Resonance)에 저장된 순음 · 어음 · 음장 검사를 읽어 와 결과지로 만듭니다.")
-        self.hearing_button.clicked.connect(self.receive_hearing)
-        top.addWidget(self.hearing_button)
-        self.manual_button = QPushButton(MANUAL_LABEL)
-        self.manual_button.setToolTip("청력검사기 없이 순음 · 어음 · 음장 값을 손으로 넣어 결과지를 만듭니다.")
-        self.manual_button.clicked.connect(self.enter_hearing_by_hand)
-        top.addWidget(self.manual_button)
-        update_button = QPushButton("업데이트")
-        update_button.clicked.connect(self.open_update)
-        top.addWidget(update_button)
-        settings_button = QPushButton("설정")
-        settings_button.clicked.connect(self.open_settings)
-        top.addWidget(settings_button)
-        main.addLayout(top)
-        self.state_label = QLabel()
-        self.state_label.setWordWrap(True)
-        self.state_label.setStyleSheet("font-size: 15px; font-weight: 600; padding: 10px 12px;"
-                                       " background: #f3f3f3; border-radius: 6px;")
+        main.addLayout(self._build_devices())
+        self.state_label = ToneLabel("banner", hide_empty=False, plain="info")
         main.addWidget(self.state_label)
-        self.hearing_label = QLabel()
-        self.hearing_label.setWordWrap(True)
-        self.hearing_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.hearing_label.setStyleSheet("padding: 0 12px;")
-        main.addWidget(self.hearing_label)
-        self.problem_label = QLabel()
-        self.problem_label.setWordWrap(True)
-        self.problem_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.problem_label.setStyleSheet("color: #8c1d18; background: #fdecea; padding: 8px 12px; border-radius: 6px;")
+        self.problem_label = ToneLabel("banner", fixed="bad")
         main.addWidget(self.problem_label)
-        self.clinic_hint = _note(NO_CLINIC_HINT)
-        self.clinic_hint.setContentsMargins(12, 0, 12, 0)
+        self.clinic_hint = ToneLabel("tone", fixed="warn")
+        self.clinic_hint.setText(NO_CLINIC_HINT)
+        self.clinic_hint.setContentsMargins(4, 0, 4, 0)
         main.addWidget(self.clinic_hint)
-        self.capture_label = QLabel()
-        self.capture_label.setWordWrap(True)
-        self.capture_label.setStyleSheet("padding: 0 12px;")
-        main.addWidget(self.capture_label)
-        self.preview = SheetPreview()
-        main.addWidget(self.preview, stretch=1)
-        self.filing_label = QLabel()
-        self.filing_label.setWordWrap(True)
-        self.filing_label.setStyleSheet("padding: 0 12px;")
-        self.filing_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        main.insertWidget(main.count() - 1, self.filing_label)
-        actions = QHBoxLayout()
-        self.output_button = QPushButton(OUTPUT_LABEL)
-        self.output_button.setStyleSheet("font-weight: 700; padding: 6px 14px;")
-        self.output_button.setToolTip("결과지를 인쇄하고, 상쾌한캡처로 보내고, 결과지와 로데이터를 날짜별 보관 폴더에 정리해 둡니다.")
-        self.output_button.clicked.connect(self.output_sheet)
-        self.print_button = QPushButton("인쇄...")
-        self.print_button.setToolTip("결과지만 인쇄합니다.")
-        self.print_button.clicked.connect(self.print_sheet)
-        self.send_button = QPushButton("상쾌한캡처로 보내기")
-        self.send_button.setToolTip("결과지만 상쾌한캡처로 보냅니다.")
-        self.send_button.clicked.connect(self.send_to_capture)
-        self.file_button = QPushButton("컴퓨터에 보관")
-        self.file_button.setToolTip("결과지(JPG)와 로데이터(JSON, BIN)만 날짜별 보관 폴더에 정리해 둡니다.")
-        self.file_button.clicked.connect(self.file_sheet)
-        self.open_button = QPushButton("결과지 열기")
-        self.open_button.clicked.connect(self._open_sheet)
-        for button in (self.output_button, self.print_button, self.send_button, self.file_button):
-            actions.addWidget(button)
-        actions.addStretch(1)
-        actions.addWidget(self.open_button)
-        main.addLayout(actions)
-        folders = QHBoxLayout()
-        earlier_button = QPushButton("지난 결과 열기...")
+        main.addWidget(self._build_sheet(), stretch=1)
+        body.addLayout(main, stretch=1)
+
+        right_holder = QWidget()
+        right = QVBoxLayout(right_holder)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(12)
+        right.addWidget(self._build_note())
+        right.addWidget(self._build_output())
+        right.addStretch(1)
+        # On a short screen the right-hand cards scroll rather than push the window off it.
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setWidget(right_holder)
+        right_scroll.setFixedWidth(RIGHT_WIDTH)
+        body.addWidget(right_scroll)
+
+        outer.addWidget(self._build_status())
+
+    def _build_top(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 10, 16, 10)
+        row.setSpacing(8)
+        mark = QLabel()
+        mark.setPixmap(QIcon(str(ICON)).pixmap(QSize(26, 26)))
+        row.addWidget(mark)
+        row.addWidget(theme.label("TSM300", "brand"))
+        row.addSpacing(6)
+        row.addWidget(theme.label("임피던스 · 청력검사 결과지", "muted"))
+        row.addStretch(1)
+        earlier_button = theme.button("지난 결과 열기...", "ghost")
+        earlier_button.setToolTip("저장 폴더나 보관 폴더에 있는 결과를 다시 열어 고치거나 출력합니다.")
         earlier_button.clicked.connect(self._choose_result)
-        folder_button = QPushButton("저장 폴더 열기")
+        folder_button = theme.button("저장 폴더", "ghost")
         folder_button.setToolTip("받은 결과가 모두 자동으로 저장되는 폴더입니다.")
         folder_button.clicked.connect(self._open_folder)
-        filed_button = QPushButton("보관 폴더 열기")
+        filed_button = theme.button("보관 폴더", "ghost")
         filed_button.setToolTip("[출력]이나 [컴퓨터에 보관]을 누른 결과가 날짜별로 정리되는 폴더입니다.")
         filed_button.clicked.connect(self._open_archive)
-        folders.addStretch(1)
         for button in (earlier_button, folder_button, filed_button):
-            folders.addWidget(button)
-        main.addLayout(folders)
-        columns.addLayout(main, stretch=1)
+            row.addWidget(button)
+        row.addSpacing(10)
+        update_button = theme.button("업데이트")
+        update_button.clicked.connect(self.open_update)
+        row.addWidget(update_button)
+        settings_button = theme.button("설정")
+        settings_button.clicked.connect(self.open_settings)
+        row.addWidget(settings_button)
+        return bar
 
-    def _build_orders(self) -> QGroupBox:
-        box = QGroupBox("오늘 검사 오더")
-        layout = QVBoxLayout(box)
+    def _build_status(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("statusbar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 6, 18, 6)
+        row.setSpacing(6)
+        self.status_parts: dict[str, tuple[theme.Dot, QLabel]] = {}
+        for key in ("lookup", "capture", "folder"):
+            dot, words = theme.Dot(), theme.label("", "faint")
+            row.addWidget(dot)
+            row.addWidget(words)
+            row.addSpacing(14)
+            self.status_parts[key] = (dot, words)
+        row.addStretch(1)
+        row.addWidget(theme.label(f"TSM300 v{__version__}", "faint"))
+        return bar
+
+    def _build_devices(self) -> QHBoxLayout:
+        """One card for each device: how it is connected, what it said last and what came from it last."""
+        row = QHBoxLayout()
+        row.setSpacing(10)
+
+        self.tymp_card, tymp = self._device_card("tymp", "중이", "임피던스", "TSM-300 · 고막운동성 검사")
+        self.tymp_dot, self.tymp_status = self._device_status(self.tymp_card)
+        self.connection_label = theme.label(self._connection, "muted", wrap=True)
+        self.connection_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        tymp.addWidget(self.connection_label)
+        tymp.addWidget(theme.label("검사가 끝나면 장비의 → 키를 누르세요. 결과가 저절로 들어옵니다.", "faint", wrap=True))
+        tymp.addStretch(1)
+        self.tymp_last = theme.label("", "faint", wrap=True)
+        tymp.addWidget(self.tymp_last)
+        row.addWidget(self.tymp_card, stretch=1)
+
+        self.hearing_card, hearing = self._device_card("hearing", "청력", "청력검사기", "Resonance · 순음 · 어음 · 음장")
+        self.hearing_dot, self.hearing_status = self._device_status(self.hearing_card)
+        self.hearing_label = ToneLabel("tone", plain="plain")
+        hearing.addWidget(self.hearing_label)
+        self.hearing_hint = theme.label("검사를 마친 뒤 누르세요. 장비 화면의 [CONNECT TO PC]도 눌러 둡니다.", "faint", wrap=True)
+        hearing.addWidget(self.hearing_hint)
+        hearing.addStretch(1)
+        self.hearing_button = theme.button(HEARING_LABEL, "hearing")
+        self.hearing_button.setToolTip("청력검사기(MRS Resonance)에 저장된 순음 · 어음 · 음장 검사를 읽어 와 결과지로 만듭니다.")
+        self.hearing_button.clicked.connect(self.receive_hearing)
+        hearing.addWidget(self.hearing_button)
+        more = QHBoxLayout()
+        more.setSpacing(6)
+        self.manual_button = theme.button(MANUAL_LABEL, "ghost", "small")
+        self.manual_button.setToolTip("청력검사기 없이 순음 · 어음 · 음장 값을 손으로 넣어 결과지를 만듭니다.")
+        self.manual_button.clicked.connect(self.enter_hearing_by_hand)
+        more.addWidget(self.manual_button)
+        self.log_button = theme.button("기록 열기", "ghost", "small")
+        self.log_button.setToolTip("청력검사기와 주고받은 바이트 기록 파일을 엽니다. 문제가 생겼을 때 보내 주세요.")
+        self.log_button.clicked.connect(self._open_hearing_log)
+        more.addWidget(self.log_button)
+        more.addStretch(1)
+        hearing.addLayout(more)
+        self.hearing_last = theme.label("", "faint", wrap=True)
+        hearing.addWidget(self.hearing_last)
+        row.addWidget(self.hearing_card, stretch=1)
+        return row
+
+    def _device_card(self, device: str, badge: str, title: str, detail: str) -> tuple[QFrame, QVBoxLayout]:
+        frame, layout = theme.card(spacing=6, margins=(14, 12, 14, 12))
+        frame.setProperty("device", device)
+        frame.setMinimumHeight(150)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        mark = QLabel(badge)
+        mark.setProperty("badge", device)
+        mark.setFixedSize(42, 42)
+        head.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        names.addWidget(theme.label(title, "title"))
+        names.addWidget(theme.label(detail, "faint", wrap=True))
+        head.addLayout(names, stretch=1)
+        frame.status_row = QHBoxLayout()  # the status chip goes here, see _device_status
+        head.addLayout(frame.status_row)
+        layout.addLayout(head)
+        layout.addSpacing(2)
+        return frame, layout
+
+    def _device_status(self, frame: QFrame) -> tuple[theme.Dot, QLabel]:
+        dot = theme.Dot()
+        words = theme.chip("", "plain")
+        frame.status_row.setSpacing(6)
+        frame.status_row.addWidget(dot, alignment=Qt.AlignmentFlag.AlignVCenter)
+        frame.status_row.addWidget(words, alignment=Qt.AlignmentFlag.AlignVCenter)
+        return dot, words
+
+    def _build_sheet(self) -> QFrame:
+        frame, layout = theme.card(spacing=8, margins=(12, 10, 12, 12))
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.result_chip = theme.chip("", "plain")
+        head.addWidget(self.result_chip)
+        self.result_title = theme.label("", "title")
+        head.addWidget(self.result_title, stretch=1)
+        self.open_button = theme.button("결과지 열기", "ghost", "small")
+        self.open_button.setToolTip("결과지 그림 파일을 이 PC 의 그림 보기 프로그램으로 엽니다.")
+        self.open_button.clicked.connect(self._open_sheet)
+        head.addWidget(self.open_button)
+        layout.addLayout(head)
+        self.preview = SheetPreview()
+        layout.addWidget(self.preview, stretch=1)
+        return frame
+
+    def _build_orders(self) -> QFrame:
+        box, layout = theme.card(spacing=8, margins=(14, 12, 14, 12))
+        self.refresh_button = theme.button("새로 읽기", "ghost", "small")
+        self.refresh_button.clicked.connect(self.refresh_orders)
+        self.orders_count = theme.chip("", "plain")
+        layout.addLayout(theme.heading("오늘 검사 오더", "01", self.orders_count, self.refresh_button))
         self.orders_table = QTableWidget(0, len(ORDER_COLUMNS))
         self.orders_table.setHorizontalHeaderLabels(ORDER_COLUMNS)
         self.orders_table.verticalHeader().setVisible(False)
+        self.orders_table.verticalHeader().setDefaultSectionSize(46)
+        self.orders_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.orders_table.setShowGrid(False)
+        self.orders_table.setWordWrap(False)
         self.orders_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.orders_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.orders_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.orders_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.orders_table.setItemDelegateForColumn(len(ORDER_COLUMNS) - 1, theme.ExamChips(self.orders_table))
+        self.orders_table.setItemDelegateForColumn(2, theme.PersonCell(self.orders_table))
+        for column in (3, 4):  # age, sex and room go under the name (PersonCell)
+            self.orders_table.setColumnHidden(column, True)
         header = self.orders_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setHighlightSections(False)
         self.orders_table.cellClicked.connect(self._order_chosen)
         layout.addWidget(self.orders_table, stretch=1)
-        self.orders_note = QLabel()
-        self.orders_note.setWordWrap(True)
-        self.orders_note.setStyleSheet("color: #666666;")
+        self.orders_note = theme.label("", "faint", wrap=True)
         layout.addWidget(self.orders_note)
-        self.refresh_button = QPushButton("새로 읽기")
-        self.refresh_button.clicked.connect(self.refresh_orders)
-        layout.addWidget(self.refresh_button)
         return box
 
-    def _build_patient_form(self) -> QGroupBox:
-        box = QGroupBox("환자 정보")
-        layout = QVBoxLayout(box)
+    def _build_patient_form(self) -> QFrame:
+        box, layout = theme.card(spacing=8, margins=(14, 12, 14, 14))
+        layout.addLayout(theme.heading("환자", "02"))
         form = QFormLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(7)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.chart_edit = QLineEdit()
-        self.find_button = QPushButton("조회")
+        self.chart_edit.setPlaceholderText("차트번호 입력 후 Enter")
+        self.find_button = theme.button("조회")
         self.find_button.clicked.connect(self.find_patient)
         self.chart_edit.returnPressed.connect(self.find_patient)
         chart_row = QHBoxLayout()
         chart_row.addWidget(self.chart_edit)
         chart_row.addWidget(self.find_button)
-        form.addRow("차트번호", chart_row)
+        form.addRow(theme.label("차트번호", "field"), chart_row)
         self.name_edit = QLineEdit()
-        form.addRow("이름", self.name_edit)
+        form.addRow(theme.label("이름", "field"), self.name_edit)
         self.sex_combo = QComboBox()
         self.sex_combo.addItems(["", "남", "여"])
         self.sex_combo.installEventFilter(self._no_wheel)
-        form.addRow("성별", self.sex_combo)
+        form.addRow(theme.label("성별", "field"), self.sex_combo)
         self.birth_edit = QLineEdit()
-        self.birth_edit.setPlaceholderText("예: 1980-01-31 또는 19800131")
-        form.addRow("생년월일", self.birth_edit)
+        self.birth_edit.setPlaceholderText("1980-01-31 또는 19800131")
+        form.addRow(theme.label("생년월일", "field"), self.birth_edit)
         layout.addLayout(form)
-        self.form_note = QLabel()
-        self.form_note.setWordWrap(True)
-        self.form_note.setStyleSheet("color: #b3261e;")
+        self.form_note = ToneLabel("tone", fixed="bad")
         layout.addWidget(self.form_note)
-        self.save_button = QPushButton(SAVE_LABEL)
+        self.save_button = theme.button(SAVE_LABEL, "primary")
         self.save_button.clicked.connect(self.save_with_patient)
         layout.addWidget(self.save_button)
-        clear_button = QPushButton("새 환자 (지우기)")
+        clear_button = theme.button("새 환자 (지우기)", "ghost")
         clear_button.clicked.connect(self.clear_patient)
         layout.addWidget(clear_button)
-        self.source_note = QLabel(NO_SOURCE_NOTE)
-        self.source_note.setWordWrap(True)
-        self.source_note.setStyleSheet("color: #666666;")
+        self.source_note = theme.label(NO_SOURCE_NOTE, "faint", wrap=True)
         layout.addWidget(self.source_note)
-        for edit in (self.chart_edit, self.name_edit, self.birth_edit):
+        self.chart_edit.textEdited.connect(self._chart_edited)
+        for edit in (self.name_edit, self.birth_edit):
             edit.textEdited.connect(self._patient_edited)
         self.sex_combo.activated.connect(self._patient_edited)
         return box
 
-    def _build_note(self) -> QGroupBox:
-        box = QGroupBox("화면의 결과지 고치기")
-        layout = QVBoxLayout(box)
+    def _build_note(self) -> QFrame:
+        box, layout = theme.card(spacing=7, margins=(14, 12, 14, 14))
+        layout.addLayout(theme.heading("화면의 결과지 고치기", "03"))
         form = QFormLayout()
+        form.setHorizontalSpacing(10)
         self.tested_edit = QDateTimeEdit()
         self.tested_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
         self.tested_edit.setCalendarPopup(True)
         self.tested_edit.setMinimumDateTime(QDateTime(EARLIEST_TEST))
+        self.tested_edit.setSpecialValueText("—")  # before a result: no date to show
         self.tested_edit.installEventFilter(self._no_wheel)
         self.tested_edit.dateTimeChanged.connect(self._show_state)
-        form.addRow("검사일시", self.tested_edit)
+        form.addRow(theme.label("검사일시", "field"), self.tested_edit)
         layout.addLayout(form)
-        layout.addWidget(QLabel("메모"))
+        layout.addWidget(theme.label("메모 (결과지에 인쇄)", "field"))
         self.note_edit = QPlainTextEdit()
-        self.note_edit.setFixedHeight(84)
+        self.note_edit.setFixedHeight(76)
         self.note_edit.setPlaceholderText("결과를 받은 뒤에 쓸 수 있습니다")
         self.note_edit.textChanged.connect(self._show_state)
         layout.addWidget(self.note_edit)
-        self.note_hint = QLabel()
-        self.note_hint.setWordWrap(True)
-        self.note_hint.setStyleSheet("color: #b3261e;")
+        self.note_hint = ToneLabel("tone", fixed="warn")
         layout.addWidget(self.note_hint)
-        layout.addWidget(QLabel(REMARKS_LABEL))
+        layout.addWidget(theme.label(REMARKS_LABEL, "field"))
         self.remarks_edit = QPlainTextEdit()
-        self.remarks_edit.setFixedHeight(56)
-        self.remarks_edit.setPlaceholderText("인쇄하지 않고 저장만 합니다. 직원끼리 알아 둘 것을 적습니다")
+        self.remarks_edit.setFixedHeight(52)
+        self.remarks_edit.setPlaceholderText("인쇄하지 않고 저장만 합니다")
+        self.remarks_edit.setToolTip("인쇄하지 않고 저장만 합니다. 직원끼리 알아 둘 것을 적습니다.")
         self.remarks_edit.textChanged.connect(self._show_state)
         layout.addWidget(self.remarks_edit)
-        buttons = QHBoxLayout()
-        self.note_button = QPushButton(EDIT_LABEL)
+        self.note_button = theme.button(EDIT_LABEL)
         self.note_button.clicked.connect(self.save_edits)
-        buttons.addWidget(self.note_button, stretch=1)
-        self.values_button = QPushButton(VALUES_LABEL)
+        layout.addWidget(self.note_button)
+        self.values_button = theme.button(VALUES_LABEL)
         self.values_button.setToolTip("청력검사 결과지의 역치 · 차폐 · 어음 값을 고칩니다. 고친 값은 결과지에 그대로 인쇄됩니다.")
         self.values_button.clicked.connect(self.edit_hearing_values)
-        buttons.addWidget(self.values_button)
-        layout.addLayout(buttons)
+        layout.addWidget(self.values_button)
+        return box
+
+    def _build_output(self) -> QFrame:
+        box, layout = theme.card(spacing=8, margins=(14, 12, 14, 14))
+        layout.addLayout(theme.heading("내보내기", "04"))
+        self.output_button = theme.button(OUTPUT_LABEL, "primary", "big")
+        self.output_button.setToolTip("결과지를 인쇄하고, 상쾌한캡처로 보내고, 결과지와 로데이터를 날짜별 보관 폴더에 정리해 둡니다.")
+        self.output_button.clicked.connect(self.output_sheet)
+        layout.addWidget(self.output_button)
+        self.print_button = theme.button("인쇄...")
+        self.print_button.setToolTip("결과지만 인쇄합니다.")
+        self.print_button.clicked.connect(self.print_sheet)
+        self.send_button = theme.button("상쾌한캡처로 보내기")
+        self.send_button.setToolTip("결과지만 상쾌한캡처로 보냅니다.")
+        self.send_button.clicked.connect(self.send_to_capture)
+        self.file_button = theme.button("컴퓨터에 보관")
+        self.file_button.setToolTip("결과지(JPG)와 로데이터(JSON, BIN)만 날짜별 보관 폴더에 정리해 둡니다.")
+        self.file_button.clicked.connect(self.file_sheet)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.print_button)
+        row.addWidget(self.file_button)
+        layout.addLayout(row)
+        layout.addWidget(self.send_button)
+        self.capture_label = ToneLabel("tone")
+        layout.addWidget(self.capture_label)
+        self.filing_label = ToneLabel("tone")
+        layout.addWidget(self.filing_label)
         return box
 
     # ----- settings -----------------------------------------------------------------------
@@ -1145,7 +1379,7 @@ class MainWindow(QMainWindow):
     def open_settings(self) -> None:
         fixed_folder = None if self._directory_follows_settings else self._directory
         dialog = SettingsDialog(self, self._settings, self._background, fixed_folder=fixed_folder,
-                                hearing_opener=self._hearing_opener)
+                                hearing_opener=self._hearing_opener, hearing_busy=self._receiving)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -1176,9 +1410,11 @@ class MainWindow(QMainWindow):
             else:
                 self._sheet_clinic = settings.clinic  # also if the sheet cannot be rewritten now: the next save carries it
                 self._save_again(self._sheet_patient, self._note_text(), send=False, tested_at=self._tested_value())
+        theme.apply(QApplication.instance(), settings.theme)
         self._show_source()
         self._show_hearing()
         self._show_state()
+        self.update()
 
     def remember_port(self, port: str, adapter: str = "") -> None:
         """Notes the port and the adapter the device has just been heard on, which next time
@@ -1216,8 +1452,11 @@ class MainWindow(QMainWindow):
         self.find_button.setVisible(has_source)
         self.source_note.setVisible(not has_source)
         self._orders = []
+        self._orders_failed = False
         self.orders_table.setRowCount(0)
+        self.orders_count.setText("")
         self.refresh_orders()
+        self._show_status()
 
     # ----- patient ------------------------------------------------------------------------
 
@@ -1247,6 +1486,8 @@ class MainWindow(QMainWindow):
         self.form_note.setText("조회하는 중...")
 
         def done(found, error) -> None:
+            if self.chart_edit.text().strip() != chart_no:
+                return  # the number was changed while it was looked up: the answer is about someone else
             if isinstance(error, LookupError):
                 self.form_note.setText(str(error))
             elif error is not None:
@@ -1271,12 +1512,10 @@ class MainWindow(QMainWindow):
             self._loading_orders = False
             if source is not self._source:
                 return
-            if error is not None:
-                self._orders = []
-                self.orders_table.setRowCount(0)
-                self.orders_note.setText(f"오더 목록을 가져오지 못했습니다: {error}")
-                return
-            self._orders = orders
+            self._orders_failed = error is not None
+            self._orders_error = f"오더 목록을 가져오지 못했습니다: {error}" if error is not None else ""
+            self._show_status()
+            self._orders = [] if error is not None else orders
             self._show_orders()
 
         self._background(self, source.todays_orders, done)
@@ -1303,15 +1542,24 @@ class MainWindow(QMainWindow):
             cells = (order.time, patient.chart_no, patient.name, who, order.room, mark)
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
+                if column == 2:
+                    item.setData(Qt.ItemDataRole.UserRole, " · ".join(part for part in (who, order.room) if part))
                 if order.label:
                     item.setToolTip(order.label)
                 if not order.selectable:
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
                 if tested or not order.selectable:
-                    item.setForeground(DONE_INK)
+                    item.setForeground(theme.color("faint"))
                 self.orders_table.setItem(row, column, item)
             if order.selectable and chosen and patient.chart_no == chosen:
                 self.orders_table.selectRow(row)
+        if self._orders_failed:  # said until the list is read again, whatever else happens meanwhile
+            self.orders_count.setText("못 읽음")
+            theme.mark(self.orders_count, chip="bad")
+            self.orders_note.setText(self._orders_error)
+            return
+        self.orders_count.setText(f"검사 전 {waiting} / {len(self._orders)}명" if self._orders else "없음")
+        theme.mark(self.orders_count, chip="tymp" if waiting else "plain")
         if self._orders:
             self.orders_note.setText(
                 f"{len(self._orders)}명 (검사 전 {waiting}명) · {self._now():%H:%M:%S} 읽음 · 30초마다 다시 읽습니다")
@@ -1342,17 +1590,35 @@ class MainWindow(QMainWindow):
         self._patient_is_new = True
         self._show_state()
 
+    def _chart_edited(self, text: str) -> None:
+        """A chart number typed over the one of the patient in the form is another patient: the
+        name, sex and birth date there are that patient's, and would go on the next result with
+        the new number if a lookup failed or none was made. They are cleared, unless the number is
+        only being corrected (typed on to, or shortened)."""
+        before, typed = self._filled.chart_no, text.strip()
+        if before and not (typed.startswith(before) or before.startswith(typed)):
+            filled = self._filled
+            if (self.name_edit.text().strip(), self.sex_combo.currentText(), self.birth_edit.text().strip()) == (
+                    filled.name, filled.sex, filled.birth_date.isoformat() if filled.birth_date else ""):
+                self.name_edit.clear()
+                self.sex_combo.setCurrentIndex(0)
+                self.birth_edit.clear()
+            self._filled = Patient()
+        self._patient_edited()
+
     # ----- results ------------------------------------------------------------------------
 
     def show_connection(self, text: str) -> None:
         self._connection = text
         self.connection_label.setText(text)
+        self._show_tymp()
 
     def handle_event(self, event) -> None:
         if isinstance(event, Measurement):
             self._measurement_received(event)
         elif isinstance(event, PowerOn):
             self.connection_label.setText(f"{self._connection} · 장비 켜짐 ({event.model})")
+            self._show_tymp()
         elif isinstance(event, Corrupt):
             self.state_label.setText("전송을 해독하지 못했습니다. 장비에서 → 키를 다시 눌러 주세요.")
 
@@ -1496,9 +1762,10 @@ class MainWindow(QMainWindow):
         self._fill_form(saved.patient)
         self._patient_is_new = False
         self._show_edits(saved.note, self._sheet_tested_at, saved.remarks)
-        if self._lost is not None and self._lost[0] == saved.sheet:
-            _, note, tested_at, remarks = self._lost
-            self._lost = None
+        waiting = [item for item in self._lost if item[0] == saved.sheet]
+        if waiting:
+            _, note, tested_at, remarks = waiting[-1]
+            self._lost = [item for item in self._lost if item[0] != saved.sheet]
             self._show_edits(note, tested_at, remarks)
             self._problem = "저장하지 못했던 검사일시와 메모를 다시 채웠습니다. [검사일시 · 메모 저장]을 눌러 주세요."
             self._problem_is_about_edits = True
@@ -1519,7 +1786,10 @@ class MainWindow(QMainWindow):
         sheet = save_result(copy.measurement, self._directory, copy.received_at, copy.patient, copy.note, copy.capture,
                             tested_at=copy.tested_at, clinic=copy.clinic or Clinic(), filed=copy.filed,
                             remarks=copy.remarks)
-        where = file_result(sheet, self._archive(), copy.patient, copy.tested_at, str(copy.sheet.with_suffix("")))
+        archive = Path(os.path.abspath(self._archive()))
+        inside = Path(os.path.abspath(copy.sheet)).is_relative_to(archive)
+        # A copy in the archive is moved to its right place; one elsewhere (a backup drive) is left where it is.
+        where = file_result(sheet, archive, copy.patient, copy.tested_at, str(copy.sheet.with_suffix("")) if inside else "")
         note_in_record(sheet, filed=where)
         return load_result(sheet)
 
@@ -1546,8 +1816,12 @@ class MainWindow(QMainWindow):
         def done(outcome, error) -> None:
             self._sending, self._going = False, None
             redraw, self._redraw_after_sending = self._redraw_after_sending, False
+            result = outcome if error is None else {"ok": False, "code": "error", "error": str(error), "retry": True}
+            self._unsent = [path for path in self._unsent if path != sheet]
+            if not result.get("ok") and result.get("retry") and self._settings.cap_on:
+                self._unsent.append(sheet)  # 상쾌한캡처's PC may be restarting: tried again in a minute
             if sheet == self._sheet:
-                self._sent = outcome if error is None else {"ok": False, "code": "error", "error": str(error), "retry": True}
+                self._sent = result
                 self._show_capture()
                 if redraw and not self._in_capture():  # it did not arrive, so it can still take the new clinic
                     self._sheet_clinic = self._settings.clinic
@@ -1565,8 +1839,34 @@ class MainWindow(QMainWindow):
                 waiting = self._outbox.pop(0)
                 if waiting[0].exists():  # not one that was renamed for another patient while it waited
                     self._start_sending(waiting)
+            if result.get("ok"):  # 상쾌한캡처 is there again: what could not be sent before goes now
+                self._retry_unsent()
 
         self._background(self, lambda: self._send(sheet, patient, tested_on, settings, internal_number), done)
+
+    def _retry_unsent(self) -> None:
+        """Sends again, one at a time, the sheets that could not be sent, and saves again the
+        corrections that could not be saved (a sheet held open in a picture viewer). Every minute,
+        and as soon as a sheet goes through."""
+        self._save_lost()
+        if self._sending or not self._settings.capture_ready or not self._settings.cap_on:
+            return
+        while self._unsent:
+            sheet = self._unsent[0]
+            if sheet == self._sheet and self._edited():
+                return  # sent with its corrections when they are saved
+            self._unsent.pop(0)
+            try:
+                saved = load_result(sheet)
+            except (OSError, ValueError):
+                continue  # gone, or saved again under another patient's name and sent as that
+            last = saved.capture[-1] if saved.capture else {}
+            if last.get("ok") or last.get("code") == EDITED_AFTER_SENDING or not (
+                    saved.patient.chart_no and saved.patient.name):
+                continue
+            internal_number = self._source.internal_number(saved.patient.chart_no) if self._source is not None else ""
+            self._start_sending((sheet, saved.patient, _minute(saved.tested_at).date(), internal_number))
+            return
 
     def _send_when_possible(self) -> None:
         """Sends the shown sheet now, or after the sheets that are still on their way: results
@@ -1620,6 +1920,9 @@ class MainWindow(QMainWindow):
                 self._could_not_save(measurement, received_at, error)
             return False
         self._measurement, self._received_at = measurement, received_at
+        self._last[_device_of(measurement)] = (received_at, patient)
+        if not patient.is_empty:
+            self._filled = patient  # the form's patient has been used: a new number starts the next one
         self._sheet_clinic = self._settings.clinic
         self._sent = None
         self._filed, self._filing_problem = "", ""
@@ -1627,7 +1930,7 @@ class MainWindow(QMainWindow):
         self._show_edits(note, tested_at, remarks)
         self._saved(sheet, patient, note, tested_at, remarks)
         if lost is not None:
-            self._lost = lost
+            self._lost = [item for item in self._lost if item[0] != lost[0]] + [lost]
             self._show_state()
         if self._settings.cap_on:
             self._send_when_possible()
@@ -1637,12 +1940,12 @@ class MainWindow(QMainWindow):
         """What is said while corrections to an earlier result are waiting to be saved: they could
         not be written when another result took the screen. They are kept, shown here, and put
         back in their boxes when that result is opened again."""
-        if self._lost is None:
-            return ""
-        sheet, note, tested_at, remarks = self._lost
-        return (f"⚠ 앞 결과지({sheet.name})에 고치던 내용을 저장하지 못했습니다. [지난 결과 열기...]로 그 결과를 열면 "
-                f"아래 내용이 다시 채워집니다.\n검사일시: {tested_at:%Y-%m-%d %H:%M} · 메모: {note or '(없음)'}"
-                + (f" · 특이사항: {remarks}" if remarks else ""))
+        return "\n".join(
+            f"⚠ 앞 결과지({sheet.name})에 고치던 내용을 저장하지 못했습니다. 1분마다 다시 저장해 봅니다. "
+            f"결과지를 다른 프로그램에서 열어 두었다면 닫아 주세요. [지난 결과 열기...]로 그 결과를 열면 "
+            f"아래 내용이 다시 채워집니다.\n검사일시: {tested_at:%Y-%m-%d %H:%M} · 메모: {note or '(없음)'}"
+            + (f" · 특이사항: {remarks}" if remarks else "")
+            for sheet, note, tested_at, remarks in self._lost)
 
     def _could_not_save(self, measurement: Measurement | HearingResult, received_at: datetime, error: Exception) -> None:
         """Keeps what the device sent and says what to do. The result shown before stays as it was,
@@ -1742,6 +2045,12 @@ class MainWindow(QMainWindow):
     def _may_close(self) -> bool:
         """Saves what was being corrected, and asks before anything would be lost with the window:
         corrections that cannot be saved, and sheets that have not finished going to 상쾌한캡처."""
+        self._save_lost()
+        if self._lost and not self._confirm(
+                f"앞 결과지 {len(self._lost)}장에 고치던 검사일시 · 메모 · 특이사항을 저장하지 못했습니다:\n"
+                + "\n".join(f"· {sheet.name}" for sheet, *_ in self._lost)
+                + "\n결과지를 다른 프로그램에서 열어 두었다면 닫고 다시 닫아 주세요.\n\n저장하지 않고 프로그램을 닫을까요?"):
+            return False
         if not self._keep_unsaved_edits() and not self._confirm(
                 "고치던 검사일시 · 메모 · 특이사항을 저장하지 못했습니다.\n결과지를 다른 프로그램에서 열어 두었다면 닫고 다시 해 주세요.\n\n"
                 "저장하지 않고 프로그램을 닫을까요?"):
@@ -1750,7 +2059,7 @@ class MainWindow(QMainWindow):
                 "청력검사기에서 검사를 받는 중입니다.\n지금 닫으면 받던 검사는 결과지로 만들지 않습니다. "
                 "기기의 검사는 그대로 있으니 다음에 다시 받으면 됩니다.\n\n지금 닫을까요?"):
             return False
-        unsent = len(self._outbox) + (1 if self._sending else 0)
+        unsent = len(self._outbox) + (1 if self._sending else 0) + len(self._unsent)
         if unsent and not self._confirm(
                 f"상쾌한캡처로 아직 다 보내지 못한 결과지가 {unsent}건 있습니다.\n지금 닫으면 보내지지 않을 수 있습니다. "
                 "나중에 [지난 결과 열기...]로 열어 다시 보낼 수 있습니다.\n\n지금 닫을까요?"):
@@ -1789,6 +2098,7 @@ class MainWindow(QMainWindow):
         return self.remarks_edit.toPlainText().strip()
 
     def _fill_form(self, patient: Patient) -> None:
+        self._filled = patient
         self.chart_edit.setText(patient.chart_no)
         self.name_edit.setText(patient.name)
         self.sex_combo.setCurrentText(patient.sex)
@@ -1855,6 +2165,85 @@ class MainWindow(QMainWindow):
         problems = "\n".join(part for part in (self._problem, self._lost_text()) if part)
         self.problem_label.setText(problems)
         self.problem_label.setVisible(bool(problems))
+        self._show_result()
+
+    def _show_result(self) -> None:
+        """The heading over the sheet (which device it came from, whose it is, when it was done),
+        the device card it came from picked out, and each device's last result."""
+        measurement = self._measurement
+        device = _device_of(measurement) if measurement is not None else ""
+        if isinstance(measurement, HearingResult):
+            kind = "청력검사 · 직접 입력" if measurement.manual else "청력검사 결과지"
+        elif measurement is not None:
+            kind = "임피던스 결과지"
+        else:
+            kind = ""
+        self.result_chip.setText(kind)
+        self.result_chip.setVisible(bool(kind))
+        theme.mark(self.result_chip, chip=device or "plain")
+        if measurement is None:
+            self.result_title.setText("결과지")
+        else:
+            who = _who(self._sheet_patient) or "환자 정보 없음"
+            when = f" · {self._sheet_tested_at:%Y-%m-%d %H:%M}" if self._sheet_tested_at else ""
+            self.result_title.setText(who + when)
+        if self._settings.hearing_on:
+            detail = ("임피던스는 장비에서 → 키를 누르면 저절로 들어옵니다.\n"
+                      "청력검사는 검사를 마친 뒤 위의 [청력검사기에서 받기]를 누르세요.")
+        else:
+            detail = "검사가 끝나면 장비의 → 키를 누르세요. 결과지가 여기에 나타납니다."
+        self.preview.set_empty_text("아직 받은 결과가 없습니다", detail)
+        theme.mark(self.tymp_card, active=device == TYMP)
+        theme.mark(self.hearing_card, active=device == HEARING_DEVICE)
+        for key, line in ((TYMP, self.tymp_last), (HEARING_DEVICE, self.hearing_last)):
+            last = self._last.get(key)
+            if last is None:
+                line.setText("이번에 켠 뒤 받은 결과 없음")
+                continue
+            received_at, patient = last
+            if self._received_at == received_at and device == key:
+                patient = self._sheet_patient  # its patient may have been corrected since
+            day = "" if received_at.date() == self._now().date() else f"{received_at:%m-%d} "
+            line.setText(f"마지막 결과 {day}{received_at:%H:%M} · {_who(patient) or '환자 정보 없음'}"
+                         + (" · 화면에 있음" if self._received_at == received_at and device == key else ""))
+
+    def _show_tymp(self) -> None:
+        text = self.connection_label.text()
+        if "장비 켜짐" in text:
+            tone, said = "ok", "장비 켜짐"
+        elif text.endswith("연결됨"):
+            tone, said = "ok", "연결됨"
+        elif "열 수 없습니다" in text or "끊겼습니다" in text:
+            tone, said = "bad", "끊김"
+        elif text == NOT_CONNECTED:
+            tone, said = "plain", "연결 전"
+        else:
+            tone, said = "warn", "못 찾음"
+        self.tymp_dot.set_tone(tone)
+        self.tymp_status.setText(said)
+        theme.mark(self.tymp_status, chip=tone)
+
+    def _show_status(self) -> None:
+        """The line at the foot of the window: where patients come from, where sheets go, where they are kept."""
+        via = {"odbc": "매직차트 DB", "server": "예진이 서버"}.get(self._settings.emr_via, "")
+        if self._source is None:
+            lookup = ("plain", "환자 조회: 직접 입력")
+        elif self._orders_failed:
+            lookup = ("bad", f"환자 조회: {via or '연결'} 안 됨")
+        else:
+            lookup = ("ok", f"환자 조회: {via or '연결됨'}")
+        if not self._settings.capture_ready:
+            capture = ("plain", "상쾌한캡처: 쓰지 않음")
+        elif self._settings.cap_on:
+            capture = ("ok", "상쾌한캡처: 저장하면 바로 보냄")
+        else:
+            capture = ("info", "상쾌한캡처: [보내기]를 누를 때 보냄")
+        folder = ("plain", f"저장 폴더: {self._directory}")
+        for key, (tone, text) in (("lookup", lookup), ("capture", capture), ("folder", folder)):
+            dot, words = self.status_parts[key]
+            dot.set_tone(tone)
+            words.setText(words.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, 560))
+            words.setToolTip(text)
 
     def _show_capture(self) -> None:
         sent = self._sent
@@ -1870,11 +2259,18 @@ class MainWindow(QMainWindow):
         elif sent.get("ok"):
             again = " (이미 들어가 있던 결과지)" if sent.get("duplicate") else ""
             text = f"✔ 상쾌한캡처에 저장했습니다{again}: {sent.get('imageDataName') or ''}"
+            if sent.get("data") in ("saved", "already_there"):
+                text += " · 원자료(JSON)도 함께"
         elif sent.get("code") == EDITED_AFTER_SENDING:
             text = ("⚠ 보낸 뒤에 결과지를 고쳤습니다. 상쾌한캡처에는 고치기 전 것이 들어 있습니다. [상쾌한캡처로 보내기]를 누르면 "
                     "고친 결과지가 새 장으로 들어가니, 먼저 것은 상쾌한캡처 사진 이력에서 [삭제…]로 지워 주세요.")
         else:
-            later = " 잠시 뒤 [상쾌한캡처로 보내기]를 눌러 다시 보낼 수 있습니다." if sent.get("retry") else ""
+            if sent.get("retry") and self._settings.cap_on and self._sheet in self._unsent:
+                later = " 1분마다 저절로 다시 보냅니다. 바로 보내려면 [상쾌한캡처로 보내기]를 누르세요."
+            elif sent.get("retry"):
+                later = " 잠시 뒤 [상쾌한캡처로 보내기]를 눌러 다시 보낼 수 있습니다."
+            else:
+                later = ""
             text = f"⚠ 상쾌한캡처에 보내지 못했습니다: {sent.get('error')} ({sent.get('code')}).{later}"
         self.capture_label.setText(text)
 
@@ -1922,6 +2318,11 @@ class MainWindow(QMainWindow):
             return
         opener = self._hearing_opener(self._settings.hearing_link)
         log_folder = self._directory / hearing_device.LOG_FOLDER if self._settings.hearing_log else None
+        try:
+            asked_for = self.patient()
+        except ValueError:
+            asked_for = Patient()
+        self._hearing_for = (asked_for, self._patient_is_new)
         self._receiving, self._hearing_progress, self._hearing_waiting = True, 0, 0
         self._hearing_text = "청력검사기에서 받는 중입니다..."
         self._hearing_timer.start()
@@ -1937,7 +2338,10 @@ class MainWindow(QMainWindow):
             self._receiving = False
             self._hearing_timer.stop()
             if error is not None:
-                self._hearing_text = f"⚠ 청력검사기에서 받지 못했습니다. {error}"
+                log = getattr(error, "log", None)
+                self._hearing_log = log
+                said = str(error).replace(str(log), log.name) if log is not None else str(error)
+                self._hearing_text = f"⚠ 청력검사기에서 받지 못했습니다. {said}"
                 self._show_hearing()
                 return
             self._hearing_fetched(fetched)
@@ -1950,11 +2354,23 @@ class MainWindow(QMainWindow):
         seen_tests = self._seen_tests()
         seen = seen_tests.load()
         try:
-            patient = self.patient()
+            shown = self.patient()
         except ValueError:
-            patient = Patient()
-        logged = f"\n주고받은 기록: {fetched.log}" if fetched.log else ""
-        choice = self._choose_hearing(fetched, seen, patient, self._patient_is_new, received_at)
+            shown = Patient()
+        # The tests are of the patient there when [받기] was pressed. One chosen while they were
+        # being read (the next patient, at the desk) is not offered for them, and stays next up.
+        patient, patient_is_new = self._hearing_for
+        moved = shown != patient
+        self._hearing_moved = shown if moved else None
+        if moved:
+            patient_is_new = False
+        self._hearing_log = fetched.log
+        logged = f"\n주고받은 기록: {fetched.log.name}" if fetched.log else ""
+        next_is_new = self._patient_is_new
+        try:
+            choice = self._choose_hearing(fetched, seen, patient, patient_is_new, received_at)
+        finally:
+            self._hearing_moved = None
         if choice is None:
             self._hearing_text = "받은 검사로 결과지를 만들지 않았습니다. 다시 하려면 [청력검사기에서 받기]를 누르세요." + logged
             self._show_hearing()
@@ -1964,6 +2380,10 @@ class MainWindow(QMainWindow):
             self._hearing_text = ""
             self._show_hearing()
             return
+        if moved:  # the patient chosen meanwhile is still the one the next test is for
+            self._patient_is_new = next_is_new
+            self._filled = Patient()
+            self._show_state()
         try:
             seen_tests.add(result.fingerprints, self._sheet.name, received_at)
         except OSError as error:
@@ -2036,28 +2456,54 @@ class MainWindow(QMainWindow):
     def _save_values_elsewhere(self, sheet: Path, edited: Edited) -> str:
         """Saves corrected values to a result that is no longer on screen, keeping its patient and what was sent."""
         try:
-            saved = load_result(sheet)
-            history = saved.capture
-            if history and history[-1].get("ok"):
-                history += ({"ok": False, "code": EDITED_AFTER_SENDING, "error": "보낸 뒤 결과지를 고침", "retry": True,
-                             "at": self._now().isoformat(timespec="seconds")},)
-            moved = save_result(edited.result, sheet.parent, saved.received_at, saved.patient, edited.note, history,
-                                tested_at=edited.tested_at, clinic=saved.clinic or Clinic(), replacing=sheet,
-                                filed=saved.filed, remarks=edited.remarks)
+            moved = self._save_to(sheet, edited.note, edited.tested_at, edited.remarks, edited.result)
         except Exception as error:
             self._log_unexpected(error)
             return f"고친 값을 저장하지 못했습니다: {error}"
-        try:
-            refresh_copy(moved)
-        except (OSError, ValueError):
-            pass  # the result is saved; its copy catches up when it is next filed
-        if self._lost is not None and self._lost[0] == sheet:
-            self._lost = None  # what could not be saved there went with these values
+        self._lost = [item for item in self._lost if item[0] != sheet]  # what could not be saved there went with these values
         self._problem = (f"⚠ 값을 고치는 동안 새 결과가 와서 화면이 바뀌었습니다. 고친 값은 앞 결과지({moved.name})에 "
                          "저장했습니다. [지난 결과 열기...]로 열어 확인해 주세요.")
         self._problem_is_about_edits = False
         self._show_state()
         return ""
+
+    def _open_hearing_log(self) -> None:
+        if self._hearing_log is not None:
+            open_file(self._hearing_log if self._hearing_log.exists() else self._hearing_log.parent)
+
+    def _save_to(self, sheet: Path, note: str, tested_at: datetime, remarks: str, measurement=None) -> Path:
+        """Saves corrections to a result that is not on screen, keeping its patient and what was sent.
+        A sheet already in 상쾌한캡처 is marked as corrected since, as on screen. Raises on failure."""
+        saved = load_result(sheet)
+        history = saved.capture
+        if history and history[-1].get("ok"):
+            history += ({"ok": False, "code": EDITED_AFTER_SENDING, "error": "보낸 뒤 결과지를 고침", "retry": True,
+                         "at": self._now().isoformat(timespec="seconds")},)
+        moved = save_result(saved.measurement if measurement is None else measurement, sheet.parent, saved.received_at,
+                            saved.patient, note, history, tested_at=tested_at, clinic=saved.clinic or Clinic(),
+                            replacing=sheet, filed=saved.filed, remarks=remarks)
+        try:
+            refresh_copy(moved)
+        except (OSError, ValueError):
+            pass  # the result is saved; its copy catches up when it is next filed
+        return moved
+
+    def _save_lost(self) -> None:
+        """Tries again to save the corrections that could not be saved to earlier sheets."""
+        if not self._lost:
+            return
+        left = []
+        for item in self._lost:
+            sheet, note, tested_at, remarks = item
+            if sheet == self._sheet:
+                continue  # it is on screen again: its boxes hold them (see open_result)
+            try:
+                self._save_to(sheet, note, tested_at, remarks)
+            except Exception:
+                left.append(item)
+        if len(left) != len(self._lost):
+            self._lost = left
+            self._show_state()
 
     def _seen_tests(self) -> hearing_device.SeenTests:
         folder = self._settings_directory or settings_file.settings_directory()
@@ -2065,10 +2511,13 @@ class MainWindow(QMainWindow):
 
     def _ask_hearing(self, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
                      received_at: datetime) -> tuple | None:
-        dialog = HearingReceiveDialog(self, fetched, seen, patient, patient_is_new, received_at)
+        dialog = HearingReceiveDialog(self, fetched, seen, patient, patient_is_new, received_at,
+                                      moved_to=self._hearing_moved)
         return dialog.choice() if dialog.exec() == QDialog.DialogCode.Accepted else None
 
     def _show_hearing(self) -> None:
+        shown = self._settings.hearing_on or self._receiving
+        self.hearing_card.setVisible(shown)
         self.hearing_button.setVisible(self._settings.hearing_on)
         self.hearing_button.setEnabled(not self._receiving)
         self.manual_button.setVisible(self._settings.hearing_on)
@@ -2081,6 +2530,21 @@ class MainWindow(QMainWindow):
             text = ""
         self.hearing_label.setText(text)
         self.hearing_label.setVisible(bool(text))
+        self.hearing_hint.setVisible(not text)
+        self.log_button.setVisible(self._hearing_log is not None and not self._receiving)
+        if self._receiving and self._hearing_waiting and not self._hearing_progress:
+            tone, said = "warn", f"{self._hearing_waiting}초"
+        elif self._receiving:
+            tone, said = "info", "받는 중"
+        elif self._hearing_text.startswith("⚠"):
+            tone, said = "bad", "못 받음"
+        elif self._settings.hearing_link == hearing_device.SIMULATOR:
+            tone, said = "warn", "모의 장비"
+        else:
+            tone, said = "plain", "대기"
+        self.hearing_dot.set_tone(tone)
+        self.hearing_status.setText(said)
+        theme.mark(self.hearing_status, chip=tone)
 
 
 def paint_sheet(sheet: Path, printer: QPrinter) -> None:
@@ -2292,6 +2756,18 @@ class Device(QObject):
             self._ending.remove(worker)
 
 
+def fit_to_screen(window: QWidget, screen) -> None:
+    """Opens the window as large as it was made to be, but never larger than the screen it opens
+    on: a 1366 × 768 screen is common in clinics. On such a screen it opens filling it."""
+    if screen is None:
+        return
+    room = screen.availableGeometry()
+    wanted = window.size()
+    if wanted.width() >= room.width() or wanted.height() >= room.height():
+        window.setWindowState(window.windowState() | Qt.WindowState.WindowMaximized)
+    window.resize(min(wanted.width(), room.width()), min(wanted.height(), room.height()))
+
+
 def only_instance(folder: Path, wait_ms: int) -> QLockFile | None:
     """The lock that makes this the one running window, or None when another already holds it.
 
@@ -2363,6 +2839,7 @@ def run(args) -> int:
 def _run_window(app: QApplication, args) -> int:
     prepare()
     settings = settings_file.load()
+    theme.apply(app, settings.theme)
     directory, follows_settings = results_folder(args.out, settings)
     window = MainWindow(directory, settings, directory_follows_settings=follows_settings)
     device = Device(args.baud, remembered=(settings.port_heard, settings.port_heard_id))
@@ -2371,6 +2848,7 @@ def _run_window(app: QApplication, args) -> int:
     device.heard_on.connect(window.remember_port)
     window.port_wanted.connect(device.use)
     device.use(args.port or settings.port, exactly=bool(args.port))
+    fit_to_screen(window, app.primaryScreen())
     window.show()
     program = update_module.program_file()
     if program is not None:  # just after an update the replaced file is still in use by the program that started this one
@@ -2392,6 +2870,10 @@ def _full(path: Path) -> Path:
 def _minute(moment: datetime) -> datetime:
     """Test times are shown, corrected and compared to the minute."""
     return moment.replace(second=0, microsecond=0)
+
+
+def _device_of(measurement) -> str:
+    return HEARING_DEVICE if isinstance(measurement, HearingResult) else TYMP
 
 
 def _who(patient: Patient) -> str:

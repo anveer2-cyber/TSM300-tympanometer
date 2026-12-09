@@ -55,6 +55,8 @@ class Settings:
     """How the audiometer is reached: ``usb``, or ``simulator`` for a made-up device to practise on."""
     hearing_log: bool = True
     """Whether every byte to and from the audiometer is written to a log in the results folder."""
+    theme: str = "dark"
+    """The window's colours: ``dark`` (상쾌한캡처's) or ``light``."""
 
     @property
     def capture_ready(self) -> bool:
