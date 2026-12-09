@@ -1558,7 +1558,7 @@ class MainWindow(QMainWindow):
             theme.mark(self.orders_count, chip="bad")
             self.orders_note.setText(self._orders_error)
             return
-        self.orders_count.setText(f"검사 전 {waiting} / {len(self._orders)}명" if self._orders else "없음")
+        self.orders_count.setText(f"검사 전 {waiting}명" if self._orders else "없음")
         theme.mark(self.orders_count, chip="tymp" if waiting else "plain")
         if self._orders:
             self.orders_note.setText(
