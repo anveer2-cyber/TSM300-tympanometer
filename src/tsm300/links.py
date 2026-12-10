@@ -314,12 +314,16 @@ class YejinServer:
         return hit[0] if hit else None
 
     def todays_orders(self, order_codes=TYMP_CODES, day=None):
-        """그날 중이검사 오더가 난 진료 → MagicDb.todays_orders 와 같은 모양. 어떤 코드를 볼지는 서버가 정함(지금은 F6361~F6363).
-        서버가 더 많은 코드를 보내 와도 order_codes 에 든 것이 하나도 없는 진료는 뺌(청력검사 코드 요청: docs/hearing/예진이_오더_요청.md)."""
+        """그날 오더가 난 진료 → MagicDb.todays_orders 와 같은 모양. 청력검사 코드도 볼 때(청력검사기를 켠 PC)는 codes=… 로
+        물음 — 그 매개변수를 아는 예진이 서버만 청력 오더도 주고, 옛 서버는 모르는 칸을 무시하고 지금처럼 F6361~F6363 만 줌
+        (docs/hearing/예진이_오더_요청.md). 서버가 더 많은 코드를 보내 와도 order_codes 에 든 것이 하나도 없는 진료는 뺌."""
         day = day or datetime.date.today().isoformat()
         want = {str(c).strip().upper() for c in order_codes if str(c).strip()}
+        params = {'day': day}
+        if want - set(TYMP_CODES):
+            params['codes'] = ','.join(c for c in TYMP_CODES + HEARING_CODES if c in want)
         out = []
-        for o in self._get('/tsm/api/orders', {'day': day}).get('orders') or []:
+        for o in self._get('/tsm/api/orders', params).get('orders') or []:
             p = self._norm(o, '오늘 오더')
             if not p['chart']:
                 p['name'] = '(환자 정보 없음)'

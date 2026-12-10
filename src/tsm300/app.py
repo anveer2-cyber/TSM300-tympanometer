@@ -13,7 +13,9 @@ from typing import Callable
 
 import serial
 from PySide6.QtCore import QDateTime, QEvent, QLockFile, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPixmap, QTextCursor
+from PySide6.QtGui import (
+    QColor, QFont, QIcon, QImage, QKeySequence, QPageLayout, QPageSize, QPainter, QPixmap, QTextCursor,
+)
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFileDialog,
@@ -1245,6 +1247,11 @@ class MainWindow(QMainWindow):
         head.addWidget(self.result_chip)
         self.result_title = theme.label("", "title")
         head.addWidget(self.result_title, stretch=1)
+        self.sheet_print_button = theme.button("인쇄...", "primary", "small")
+        self.sheet_print_button.setToolTip("화면의 결과지를 인쇄합니다 (Ctrl+P). 프린터를 고르는 창이 뜹니다.")
+        self.sheet_print_button.setShortcut(QKeySequence("Ctrl+P"))
+        self.sheet_print_button.clicked.connect(self.print_sheet)
+        head.addWidget(self.sheet_print_button)
         self.open_button = theme.button("결과지 열기", "ghost", "small")
         self.open_button.setToolTip("결과지 그림 파일을 이 PC 의 그림 보기 프로그램으로 엽니다.")
         self.open_button.clicked.connect(self._open_sheet)
@@ -2304,6 +2311,7 @@ class MainWindow(QMainWindow):
         next_up = not patient.is_empty and self._patient_is_new
         self.open_button.setEnabled(has_result)
         self.print_button.setEnabled(has_result)
+        self.sheet_print_button.setEnabled(has_result)
         # Filing writes to the result's record, and so does a sending that is under way.
         self.file_button.setEnabled(has_result and not self._sending)
         self.output_button.setEnabled(has_result and not self._sending)

@@ -2871,3 +2871,19 @@ def test_names_and_rooms_put_in_above_the_memo_are_kept_for_next_time(qapp, resu
         "청력실").choosing_room("청력실")
     picker.remove_examiner("KMJ")
     assert staff_file.load(results.parent / "settings").examiners == ()
+
+
+def test_the_sheet_on_screen_is_printed_from_beside_it_with_the_printer_chosen_in_a_window(qapp, results, monkeypatch):
+    with_presets(results)
+    who = answering(("KMJ", ""))
+    window = open_window(qapp, results, confirm_staff=who)
+    printed = printing(window, monkeypatch)
+    assert window.sheet_print_button.text() == "인쇄..." and not window.sheet_print_button.isEnabled()
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+
+    window.sheet_print_button.click()
+
+    assert printed == ["20261126_211205_12345.jpg"] and who.asked[0].action == "인쇄"
+    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ"
+    assert window.sheet_print_button.shortcut().toString() == "Ctrl+P"

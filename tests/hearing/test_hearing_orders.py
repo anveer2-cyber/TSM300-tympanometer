@@ -70,7 +70,11 @@ def test_the_relay_servers_orders_are_kept_to_the_codes_asked_for():
         orders = hearing.todays_orders()
         assert [order.patient.chart_no for order in orders] == ["00512", "12345", "", "67890"]
         assert orders[-1].label == "순음청력(표준)"
-        # the request itself is as it always was: the server's contract is unchanged
-        assert {tuple(sorted(query)) for path, query, _ in relay.requests if path == "/tsm/api/orders"} == {("day",)}
+        # Asked for: the hearing codes only by a PC that uses the audiometer. A server that does not
+        # know them yet answers as it always has, with tympanometry orders only.
+        asked = [query for path, query, _ in relay.requests if path == "/tsm/api/orders"]
+        assert asked[0] == {"day": "2026-11-26"}
+        assert asked[1] == {"day": "2026-11-26",
+                            "codes": "F6361,F6362,F6363,F6341,F6340,F6300,F0341,F0342,F0343,F0344,F6346"}
     finally:
         relay.close()
