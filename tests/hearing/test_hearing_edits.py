@@ -57,10 +57,25 @@ def test_masking_is_a_level_or_a_question_mark_when_the_level_is_not_known():
     assert edits.parse_masking("?") == edits.parse_masking("m") == (True, None)
     assert edits.tone_point(1000, "90n", "?") == p.TonePoint(1000, 90, None, True, True)       # masked, no response
     assert edits.tone_point(1000, "90n", "70") == p.TonePoint(1000, 90, 70, True, True)
-    assert edits.tone_texts(p.TonePoint(1000, 90, None, True, True)) == ("90↓", "?")
+    assert edits.tone_texts(p.TonePoint(1000, 90, None, True, False)) == ("90", "?")
     assert edits.toggled_no_response("90") == "90↓" and edits.toggled_no_response("90↓") == "90"
     with pytest.raises(edits.CellError, match="차폐만 있고 역치가 없습니다") as refused:
         edits.tone_point(1000, "", "60")
+    assert refused.value.field == "masking"
+
+
+def test_under_is_no_response_and_shows_as_U_as_on_the_sheet():
+    assert edits.is_under("U") and edits.is_under(" u ") and edits.is_under("ㅕ") and not edits.is_under("?")
+    assert edits.tone_texts(p.TonePoint(1000, 110, None, False, True)) == ("110↓", "U")      # the device's 244
+    assert edits.tone_texts(p.TonePoint(1000, 110, None, True, True)) == ("110↓", "U")       # and 243, masked
+    assert edits.tone_texts(p.TonePoint(1000, 90, 70, True, True)) == ("90↓", "70")          # a masking level typed in
+    assert edits.tone_point(1000, "90n", "U") == p.TonePoint(1000, 90, None, False, True)
+    assert edits.tone_point(1000, "90", "u") == p.TonePoint(1000, 90, None, False, True)     # U says no response
+    masked = p.TonePoint(1000, 110, None, True, True)
+    assert edits.tone_point(1000, "105↓", "U", was=masked) == p.TonePoint(1000, 105, None, True, True)
+    assert edits.tone_point(1000, "90n", "?") == p.TonePoint(1000, 90, None, True, True)
+    with pytest.raises(edits.CellError, match="U\\(무반응\\)만 있고") as refused:
+        edits.tone_point(1000, "", "U")
     assert refused.value.field == "masking"
 
 

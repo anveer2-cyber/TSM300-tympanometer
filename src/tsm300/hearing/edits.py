@@ -26,6 +26,10 @@ NO_RESPONSE = "↓"
 UNKNOWN_MASKING = "?"
 _THRESHOLD = re.compile(r"([+-]?\d+)\s*(↓|nr|n|ㅜㄱ|ㅜ|v)?", re.IGNORECASE)
 _UNKNOWN_MASKING = {"?", "m", "ㅡ"}  # ㅡ is the M key on a Korean keyboard
+UNDER = "U"
+"""The masking row of a no-response point whose masking level is not known, as the maker's sheet
+and ours print it: U (the maker's 'under'). The R27A sends every no response that way."""
+_UNDER = {"u", "ㅕ"}  # ㅕ is the U key on a Korean keyboard
 
 
 class CellError(ValueError):
@@ -95,9 +99,23 @@ def toggled_no_response(text: str) -> str:
     return format_threshold(level, not silent)
 
 
-def tone_point(frequency: int, threshold: str, masking: str) -> TonePoint | None:
-    """The point of a threshold cell and the masking cell under it; None when both are empty."""
+def is_under(text: str) -> bool:
+    """A masking cell that says no response (``U``), as the sheet prints it."""
+    return text.strip().lower() in _UNDER
+
+
+def tone_point(frequency: int, threshold: str, masking: str, was: TonePoint | None = None) -> TonePoint | None:
+    """The point of a threshold cell and the masking cell under it; None when both are empty.
+
+    ``U`` under a threshold is no response with no masking level. Whether the device had masked
+    it is kept from the point that was there (``was``); typed afresh, it was not masked.
+    """
     read = parse_threshold(threshold)
+    if is_under(masking):
+        if read is None:
+            raise CellError("U(무반응)만 있고 역치가 없습니다. 준 가장 큰 소리(dB)를 위 칸에 넣으세요", "masking")
+        masked = was is not None and was.no_response and was.masking is None and was.masked
+        return TonePoint(frequency, read[0], None, masked, True)
     masked, level = parse_masking(masking)
     if read is None:
         if masked:
@@ -111,6 +129,8 @@ def tone_texts(point: TonePoint | None) -> tuple[str, str]:
     """The threshold and masking cells of a point."""
     if point is None:
         return "", ""
+    if point.no_response and point.masking is None:
+        return format_threshold(point.level, True), UNDER
     return format_threshold(point.level, point.no_response), format_masking(point.masked, point.masking)
 
 

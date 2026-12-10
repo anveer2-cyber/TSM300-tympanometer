@@ -24,6 +24,7 @@ from tsm300 import app as app_module  # noqa: E402
 from tsm300.app import MANUAL_LABEL, VALUES_LABEL, HearingReceiveDialog, MainWindow  # noqa: E402
 from tsm300.hearing import device  # noqa: E402
 from tsm300.hearing.editor import NOT_SAVED, HearingEditor, bad_cell  # noqa: E402
+from tsm300.hearing.protocol import TonePoint  # noqa: E402
 from tsm300.hearing.record import HearingResult, only_soundfield  # noqa: E402
 from tsm300.patient import Patient  # noqa: E402
 from tsm300.protocol import parse_message  # noqa: E402
@@ -586,3 +587,40 @@ def test_no_response_is_typed_as_n_or_marked_from_the_menu_and_delete_empties_th
 
     assert window.staff.dialogs[0].outcome is not None
     assert load_result(results / f"{STEM}_12345.jpg").measurement.tone_curve("Ac", "R").at(2000) is None
+
+
+def test_under_shows_as_U_and_typing_U_marks_no_response(qapp, results):
+    from hearing_fakes import Audiometer as Device
+    from tsm300.hearing.samples import DEMO_SERIAL, tonal
+    from tsm300.hearing.simulator import Memory
+
+    memory = Memory()   # the R27A: under at 4k without masking (244) and at 8k with it (243)
+    memory.add_without_patient([tonal({"Ac R": ({500: 30, 1000: 35, 2000: 40, 4000: 110, 8000: 110},
+                                                {4000: 244, 8000: 243})}, serial=DEMO_SERIAL)])
+    audiometer = Device(memory=memory)
+
+    def work(dialog):
+        grid = dialog.tone_grid("R")
+        row, under = grid.row_of("Ac"), grid.row_of("Ac", True)
+        at = grid.column_of
+        assert [(grid.text_at(row, at(f)), grid.text_at(under, at(f))) for f in (2000, 4000, 8000)] == [
+            ("40", ""), ("110↓", "U"), ("110↓", "U")]                 # as the sheet prints them, not ?
+        grid.put(under, at(1000), "ㅕ")
+        assert (grid.text_at(row, at(1000)), grid.text_at(under, at(1000))) == ("35↓", "U")
+        grid.put(row, at(8000), "105n")
+        assert grid.text_at(under, at(8000)) == "U"
+        grid.toggle_no_response([grid.item(row, at(4000))])
+        assert (grid.text_at(row, at(4000)), grid.text_at(under, at(4000))) == ("110", "")
+        dialog.accept()
+
+    window = received(qapp, results, hearing_opener=lambda link: audiometer.open,
+                      fetch_hearing=lambda opener, folder, progress, **kw: device.fetch(
+                          opener, folder, progress, now=lambda: WHEN, clock=audiometer.clock, **kw))
+    window.staff.steps.append(work)
+    window.values_button.click()
+
+    assert window.staff.dialogs[0].outcome is not None
+    curve = load_result(results / f"{STEM}_12345.jpg").measurement.tone_curve("Ac", "R")
+    assert curve.at(1000) == TonePoint(1000, 35, None, False, True)
+    assert curve.at(8000) == TonePoint(8000, 105, None, True, True)        # still masked, as the device sent it
+    assert curve.at(4000) == TonePoint(4000, 110, None, False, False)

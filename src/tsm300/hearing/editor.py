@@ -51,8 +51,8 @@ def bad_cell() -> QColor:
     return theme.color("bad_cell")
 
 HOW_TO = ("칸을 누르고 dB 값을 칩니다. Tab 이나 Enter 로 옆 칸으로 갑니다. Delete 로 지웁니다.\n"
-          "무반응: 숫자 뒤에 n (90n → 90↓). 칸을 골라 오른쪽 클릭해도 됩니다.\n"
-          "차폐 줄: 차폐 크기(dB). 크기를 모르면 ? 를 넣습니다. 비우면 차폐하지 않은 것입니다.\n"
+          "무반응(언더): 숫자 뒤에 n (90n → 90↓), 또는 아래 차폐 줄에 U. 칸을 골라 오른쪽 클릭해도 됩니다.\n"
+          "차폐 줄: 차폐 크기(dB). 크기를 모르면 ? 를 넣습니다. U 는 무반응입니다. 비우면 차폐하지 않은 것입니다.\n"
           "없는 줄도 채우면 결과지에 곡선이 생깁니다. 저장하면 결과지에 그대로 인쇄됩니다.")
 SPEECH_HOW_TO = ("점마다 강도, 정답률, 차폐, 맞힌 단어 수와 단어 수를 넣습니다. 쓰지 않는 칸은 비워 둡니다.\n"
                  "정답률을 비우고 단어 수를 넣으면 정답률은 맞힌 수 ÷ 단어 수로 채웁니다. "
@@ -114,6 +114,8 @@ class Grid(QTableWidget):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._original: dict[tuple[int, int], str] = {}
+        self._points: dict = {}
+        """The points the cells were filled with, by (kind, frequency)."""
         for row in range(rows):
             for column in range(columns):
                 item = QTableWidgetItem("")
@@ -198,9 +200,11 @@ class ToneGrid(Grid):
 
     def fill(self, cells: dict) -> None:
         self.blockSignals(True)
+        self._points = {(kind, frequency): cells.get((self.section, self.ear, kind, frequency))
+                        for kind in self.kinds for frequency in self.frequencies}
         for kind in self.kinds:
             for frequency in self.frequencies:
-                threshold, masking = edits.tone_texts(cells.get((self.section, self.ear, kind, frequency)))
+                threshold, masking = edits.tone_texts(self._points[(kind, frequency)])
                 self.put(self.row_of(kind), self.column_of(frequency), threshold)
                 self.put(self.row_of(kind, True), self.column_of(frequency), masking)
         self.blockSignals(False)
@@ -221,7 +225,8 @@ class ToneGrid(Grid):
                 if (threshold, masking) == (self.original(top, column), self.original(under, column)):
                     continue
                 try:
-                    changes[(self.section, self.ear, kind, frequency)] = edits.tone_point(frequency, threshold, masking)
+                    changes[(self.section, self.ear, kind, frequency)] = edits.tone_point(
+                        frequency, threshold, masking, was=self._points.get((kind, frequency)))
                 except edits.CellError as error:
                     row = under if error.field == "masking" else top
                     bad.add((row, column))
@@ -254,18 +259,33 @@ class ToneGrid(Grid):
         if item.column() >= len(self.frequencies):
             return
         threshold = item.row() % 2 == 0
-        try:  # what was typed, written the way the sheet prints it: 90n -> 90↓, m -> ?
+        read = None
+        try:  # what was typed, written the way the sheet prints it: 90n -> 90↓, m -> ?, u -> U
             if threshold:
                 read = edits.parse_threshold(item.text())
                 tidy = "" if read is None else edits.format_threshold(*read)
+            elif edits.is_under(item.text()):
+                tidy = edits.UNDER
             else:
                 tidy = edits.format_masking(*edits.parse_masking(item.text()))
         except edits.CellError:
             tidy = item.text()
+        self.blockSignals(True)
         if tidy != item.text():
-            self.blockSignals(True)
             item.setText(tidy)
-            self.blockSignals(False)
+        # U is no response: the threshold above it says so too, and loses the U when it no longer does.
+        if threshold and read is not None and not read[1] and self.text_at(item.row() + 1, item.column()) == edits.UNDER:
+            self.item(item.row() + 1, item.column()).setText("")
+        if not threshold and tidy == edits.UNDER:
+            above = self.item(item.row() - 1, item.column())
+            try:
+                level = edits.parse_threshold(above.text())
+            except edits.CellError:
+                level = None
+            if level is not None and not level[1]:
+                above.setText(edits.format_threshold(level[0], True))
+                threshold = True
+        self.blockSignals(False)
         if threshold:
             self._show_average(self.kinds[item.row() // 2])
 
