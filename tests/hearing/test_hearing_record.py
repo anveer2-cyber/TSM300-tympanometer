@@ -9,7 +9,8 @@ from PIL import Image
 from tsm300.clinic import Clinic
 from tsm300.hearing import protocol as p
 from tsm300.hearing.record import (
-    EXAM, FORMAT, HearingResult, MergeError, Part, can_be_aided, describe, device_birth_date, from_saved, record,
+    EXAM, FORMAT, HearingResult, MergeError, Part, Tinnitus, adding, can_be_aided, describe, device_birth_date,
+    from_saved, only_soundfield, record,
 )
 from tsm300.hearing.samples import DEMO_SERIAL, SILENT, frame, hf, practice_memory, tonal
 from tsm300.patient import Patient
@@ -51,13 +52,95 @@ def test_soundfield_with_hearing_aids_goes_on_the_same_sheet_as_the_aided_curves
     assert result.has_aided and result.has_soundfield and result.has_speech and not result.has_high_frequency
 
 
-def test_only_soundfield_tests_can_be_marked_as_done_with_hearing_aids():
-    _, (tone, words, aided_tone, aided_words) = practice_parts()
+def test_a_test_with_soundfield_may_be_marked_as_aided_and_only_its_soundfield_moves():
+    _, (tone, _, aided_tone, aided_words) = practice_parts()
 
-    assert can_be_aided(aided_tone) and can_be_aided(aided_words)
-    assert not can_be_aided(tone) and not can_be_aided(words)
-    with pytest.raises(MergeError, match="음장만 있는 검사"):
-        HearingResult((Part(tone, aided=True),))
+    assert can_be_aided(tone) and can_be_aided(aided_tone) and can_be_aided(aided_words)
+    assert only_soundfield(aided_tone) and not only_soundfield(tone)
+    result = HearingResult((Part(tone, aided=True),))
+    assert result.tone_curve("Ac", "R") is not None                   # the pure tone curves stay where they are
+    assert result.tone_curve("Spkr", "R") is None and result.tone_curve("SpkrA", "R").at(500).level == 50
+    without = tone_test({"Ac R": ({1000: 25}, None)})
+    assert not can_be_aided(without)
+    with pytest.raises(MergeError, match="음장이 있는 검사"):
+        HearingResult((Part(without, aided=True),))
+
+
+# ----- one reading at a time ---------------------------------------------------------------------
+
+AC_R = ({500: 30, 1000: 35, 2000: 40, 4000: 50}, None)
+UNAIDED_R, UNAIDED_L = ({500: 55, 1000: 60, 2000: 60}, None), ({500: 50, 1000: 55, 2000: 65}, None)
+AIDED_R, AIDED_L = ({500: 35, 1000: 35, 2000: 40}, None), ({500: 30, 1000: 40, 2000: 45}, None)
+
+
+def tone_test(curves):
+    return p.parse_packet(tonal(curves))
+
+
+def test_soundfield_read_four_times_off_a_screen_that_keeps_it_goes_on_one_sheet_with_the_aid_marked():
+    """Without the aid right then left, then with it right then left on the same speaker output:
+    the device keeps its screen, so every reading brings the curves before it again, and the
+    aided curve takes the place of the unaided one on its screen."""
+    first = tone_test({"Spkr R": UNAIDED_R})
+    second = tone_test({"Spkr R": UNAIDED_R, "Spkr L": UNAIDED_L})
+    third = tone_test({"Spkr R": AIDED_R, "Spkr L": UNAIDED_L})
+    fourth = tone_test({"Spkr R": AIDED_R, "Spkr L": AIDED_L})
+
+    result = HearingResult((Part(first),))
+    for test, aided in ((second, False), (third, True), (fourth, True)):
+        result, replaced = adding(result, (Part(test, aided=aided),))
+        assert replaced == ()
+
+    assert result.tone_curve("Spkr", "R").at(500).level == 55 and result.tone_curve("Spkr", "L").at(500).level == 50
+    assert result.tone_curve("SpkrA", "R").at(500).level == 35 and result.tone_curve("SpkrA", "L").at(500).level == 30
+    assert [result.tone[key].part for key in (("Spkr", "R"), ("Spkr", "L"), ("SpkrA", "R"), ("SpkrA", "L"))] == [0, 1, 2, 3]
+    assert result.repeated == 3                                         # Spkr R twice, Spkr L once
+    assert len(result.parts) == 4
+
+
+def test_the_aided_output_of_the_device_needs_no_mark():
+    first = tone_test({"Spkr R": UNAIDED_R, "Spkr L": UNAIDED_L})
+    second = tone_test({"Spkr R": UNAIDED_R, "Spkr L": UNAIDED_L, "SpkrA R": AIDED_R, "SpkrA L": AIDED_L})
+
+    result, _ = adding(HearingResult((Part(first),)), (Part(second),))
+
+    assert {key for key in result.tone} == {("Spkr", "R"), ("Spkr", "L"), ("SpkrA", "R"), ("SpkrA", "L")}
+    assert result.repeated == 2
+
+
+def test_a_curve_measured_again_is_refused_or_put_in_place_of_the_one_on_the_sheet():
+    first = tone_test({"Ac R": AC_R, "Spkr R": UNAIDED_R})
+    again = tone_test({"Ac R": ({500: 30, 1000: 35, 2000: 45, 4000: 55}, None), "Spkr R": UNAIDED_R})
+    shown = HearingResult((Part(first),)).with_tinnitus(Tinnitus.of({("R", "pitch_hz"): "4000"}))
+    shown = shown.with_cells({("tone", "R", "Ac", 8000): p.TonePoint(8000, 70)}, WHEN)
+
+    with pytest.raises(MergeError, match="순음 기도 오른쪽 결과가 두 검사에") as refused:
+        adding(shown, (Part(again),))
+    assert refused.value.slot == ("tone", "Ac", "R") and refused.value.held_by == 0
+
+    result, replaced = adding(shown, (Part(again),), replace_measured_again=True)
+    assert replaced == ("순음 기도 오른쪽",)
+    assert result.tone_curve("Ac", "R").at(2000).level == 45 and result.tone["Ac", "R"].part == 1
+    assert result.tone["Spkr", "R"].part == 0 and result.repeated == 1
+    assert result.parts[0].replaced == {("tone", "Ac", "R")}
+    assert result.tinnitus.text("R", "pitch_hz") == "4000"              # what was typed in stays
+    assert result.tone_curve("Ac", "R").at(8000).level == 70
+
+    back = from_saved(result.raw, json.loads(json.dumps(record(result))))
+    assert back.parts[0].replaced == {("tone", "Ac", "R")} and back.tone_curve("Ac", "R").at(2000).level == 45
+    assert record(result)["tests"][0]["replaced"] == [{"section": "tone", "kind": "Ac", "ear": "R"}]
+
+
+def test_adding_leaves_out_the_tests_on_the_sheet_and_does_not_choose_between_two_added():
+    first = tone_test({"Ac R": AC_R})
+    shown = HearingResult((Part(first),))
+    with pytest.raises(MergeError, match="이미 들어 있습니다"):
+        adding(shown, (Part(first),))
+    one, other = tone_test({"Bc R": AC_R}), tone_test({"Bc R": UNAIDED_R})
+    with pytest.raises(MergeError, match="두 검사에"):
+        adding(shown, (Part(one), Part(other)), replace_measured_again=True)
+    with pytest.raises(MergeError, match="손으로 넣은 결과지"):
+        adding(HearingResult(manual=True), (Part(first),))
 
 
 def test_the_same_curve_from_two_tests_is_refused_with_a_hint_about_the_aid():

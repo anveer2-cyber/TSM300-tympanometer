@@ -3,11 +3,18 @@
 The audiometer sends each test on its own, without the patient or the date (see
 docs/hearing/통신_절차.md §4.2). The operator chooses which of the received tests belong to the
 patient in the program, and they become one ``HearingResult``: a pure tone test, a speech test
-and a high-frequency test, each at most once per ear and transducer. A test that holds only
+and a high-frequency test, each at most once per ear and transducer. A test that holds
 soundfield curves may be marked as done with hearing aids; its soundfield curves then go on the
 sheet as the aided ones (SPKR-A), beside the unaided curves of another test. That is how the
 clinic measures before and after the hearing aid: two soundfield tests, the second one with
 the aid in, which used to need two sheets.
+
+The tests of one patient may come one reading at a time (a test, then [받기], the next test, then
+[받기] again), and each reading can be added to the sheet on the screen (``adding``). The device
+keeps what it measured on its screen until it is switched off, so a later test may bring the
+curves of an earlier one again: a curve the same as one already on the sheet is put on it once.
+A curve measured again with other values is refused, or put in place of the earlier one when the
+operator says so; the earlier test then keeps it in ``Part.replaced``, off the sheet.
 
 The values on the sheet may be corrected by hand, and a result may be typed in by hand with
 no device at all. Corrections lie over the decoded values and never change the packets: a
@@ -75,7 +82,16 @@ _NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)\s*(k(?:hz)?(?![a-z]))?", re.IGNORECASE)
 
 
 class MergeError(ValueError):
-    """The chosen tests cannot go on one sheet. The message says why, for the operator."""
+    """The chosen tests cannot go on one sheet. The message says why, for the operator.
+
+    For two values in one place of the sheet, ``slot`` is that place (section, row, ear), ``what``
+    names it, and ``held_by`` is the part whose value got there first, with the device's name
+    for that curve (``device_kind``)."""
+
+    def __init__(self, message: str, slot: tuple[str, str, str] | None = None, held_by: int | None = None,
+                 device_kind: str = "", what: str = "") -> None:
+        super().__init__(message)
+        self.slot, self.held_by, self.device_kind, self.what = slot, held_by, device_kind, what
 
 
 def type_of(test) -> str:
@@ -88,10 +104,27 @@ def type_of(test) -> str:
 
 
 def can_be_aided(test) -> bool:
-    """Whether a test holds soundfield curves only, the kind that may be marked as done with hearing aids."""
-    if type_of(test) not in (TONE, SPEECH) or not test.curves:
+    """Whether a test holds soundfield curves, the kind that may be marked as done with hearing aids.
+    Only its soundfield curves move then: the device may send the pure tone curves of an earlier
+    test with it, which are not changed by the aid."""
+    if type_of(test) not in (TONE, SPEECH):
         return False
-    return all(curve.kind in AIDED for curve in test.curves)
+    return any(curve.kind in AIDED for curve in test.curves)
+
+
+def only_soundfield(test) -> bool:
+    """Whether a test holds soundfield curves and nothing else."""
+    return can_be_aided(test) and all(curve.kind in AIDED for curve in test.curves)
+
+
+def _shown_kind(kind: str, aided: bool) -> str:
+    """The row a curve of the device goes in: a soundfield curve of a test done with hearing aids is an aided one."""
+    return AIDED.get(kind, kind) if aided else kind
+
+
+def _same_curve(one, other) -> bool:
+    """The same measurement: the device sent it again with a later test."""
+    return replace(one, raw=b"") == replace(other, raw=b"")
 
 
 def describe(test) -> str:
@@ -115,6 +148,9 @@ class Part:
     patient: p.DevicePatient | None = None
     aided: bool = False
     """Done with hearing aids: its soundfield curves are the aided ones."""
+    replaced: frozenset = frozenset()
+    """(section, device kind, ear) of its curves that a later test measured again: they are not
+    on the sheet. The section is ``tone``, ``high_frequency``, ``speech`` or ``srt``."""
 
     @property
     def fingerprint(self) -> str:
@@ -256,6 +292,8 @@ class HearingResult:
     high_frequency: dict = field(init=False, repr=False, compare=False)
     device_values: dict = field(init=False, repr=False, compare=False)
     """Every value as the device sent it, by cell (see ``cells``)."""
+    repeated: int = field(init=False, repr=False, compare=False)
+    """How many curves a later test brought again, the same as on the sheet already, and were put on it once."""
     _device: dict = field(init=False, repr=False, compare=False)
     _numbers: dict = field(init=False, repr=False, compare=False)
 
@@ -269,23 +307,36 @@ class HearingResult:
             raise MergeError("직접 입력한 결과에는 기기의 검사를 넣지 않습니다.")
         places: dict[str, dict] = {TONE: {}, SPEECH: {}, HIGH_FREQUENCY: {}}
         srt: dict = {}
+        repeated = 0
         for index, part in enumerate(self.parts):
             kind = part.type
             if not kind:
                 raise MergeError(f"{part.test.packet.name} 검사는 결과지로 만들 수 없습니다.")
             if part.aided and not can_be_aided(part.test):
-                raise MergeError("보청기 착용은 음장만 있는 검사에만 표시할 수 있습니다.")
+                raise MergeError("보청기 착용은 음장이 있는 검사에만 표시할 수 있습니다.")
             for curve in part.test.curves:
-                shown = AIDED[curve.kind] if part.aided else curve.kind
+                if (kind, curve.kind, curve.ear) in part.replaced:
+                    continue
+                if any(_same_curve(placed.curve, curve) for placed in places[kind].values()):
+                    repeated += 1
+                    continue
+                shown = _shown_kind(curve.kind, part.aided)
                 _place(places[kind], (shown, curve.ear), Placed(shown, curve.ear, curve, index), kind)
             if kind == SPEECH:
                 for entry in part.test.srt:
-                    shown = AIDED.get(entry.kind, entry.kind) if part.aided else entry.kind
-                    if (shown, entry.ear) in srt:
-                        raise MergeError(f"어음 {KIND_NAMES.get(shown, shown)} {EAR_NAMES[entry.ear]} SRT 가 "
-                                         f"두 검사에 들어 있습니다. 하나만 고르세요.{_hint(shown)}")
+                    if (SRT, entry.kind, entry.ear) in part.replaced or any(
+                            (held.device_kind, held.ear, held.level) == (entry.kind, entry.ear, entry.level)
+                            for held in srt.values()):
+                        continue
+                    shown = _shown_kind(entry.kind, part.aided)
+                    held = srt.get((shown, entry.ear))
+                    if held is not None:
+                        what = f"어음 {KIND_NAMES.get(shown, shown)} {EAR_NAMES[entry.ear]} SRT"
+                        raise MergeError(f"{what} 가 두 검사에 들어 있습니다. 하나만 고르세요.{aid_hint(shown)}",
+                                         (SRT, shown, entry.ear), held.part, held.device_kind, what)
                     srt[(shown, entry.ear)] = PlacedSrt(shown, entry.ear, entry.level, entry.kind, index)
         places[SRT] = srt
+        object.__setattr__(self, "repeated", repeated)
         numbers = {key: tuple(range(1, len(placed.curve.points) + 1)) for key, placed in places[SPEECH].items()}
         device = _cells(places, numbers)
         corrections = _settled(self.corrections, device)
@@ -449,14 +500,44 @@ class HearingResult:
 
 
 def _place(places: dict, key: tuple[str, str], placed: Placed, kind: str) -> None:
-    if key in places:
+    held = places.get(key)
+    if held is not None:
         shown, ear = key
         what = f"{TYPE_NAMES[kind]} {KIND_NAMES.get(shown, shown)} {EAR_NAMES[ear]}"
-        raise MergeError(f"{what} 결과가 두 검사에 들어 있습니다. 하나만 고르세요.{_hint(shown)}")
+        raise MergeError(f"{what} 결과가 두 검사에 들어 있습니다. 하나만 고르세요.{aid_hint(shown)}",
+                         (kind, shown, ear), held.part, held.curve.kind, what)
     places[key] = placed
 
 
-def _hint(kind: str) -> str:
+def adding(result: HearingResult, parts, replace_measured_again: bool = False) -> tuple[HearingResult, tuple[str, ...]]:
+    """``result`` with ``parts`` added after its own, as one sheet, and what was measured again.
+
+    Tests already in it are left out. A curve the same as one on the sheet goes on it once; one
+    with other values is refused (``MergeError``) unless ``replace_measured_again``, which puts
+    it in place of the one on the sheet. The values put in by hand and the tinnitus tests stay.
+    The names of the places whose values were replaced are returned with the result."""
+    if result.manual:
+        raise MergeError("손으로 넣은 결과지에는 기기의 검사를 더하지 않습니다. 새 결과지로 만드세요.")
+    had = set(result.fingerprints)
+    added = tuple(part for part in parts if part.fingerprint not in had)
+    if not added:
+        raise MergeError("고른 검사는 모두 화면의 결과지에 이미 들어 있습니다.")
+    earlier = list(result.parts)
+    replaced: list[str] = []
+    while True:
+        try:
+            return HearingResult(tuple(earlier) + added, result.corrections, tinnitus=result.tinnitus), tuple(replaced)
+        except MergeError as error:
+            if not replace_measured_again or error.slot is None or error.held_by is None \
+                    or error.held_by >= len(earlier):  # not a value of the sheet, or two of the tests added
+                raise
+            section, _, ear = error.slot
+            held = earlier[error.held_by]
+            earlier[error.held_by] = replace(held, replaced=held.replaced | {(section, error.device_kind, ear)})
+            replaced.append(error.what)
+
+
+def aid_hint(kind: str) -> str:
     if kind not in AIDED:
         return ""
     return " 뒤의 검사가 보청기를 끼고 한 음장검사면 그 검사의 [보청기 착용]에 체크하세요."
@@ -673,8 +754,9 @@ def from_saved(raw: bytes, saved: dict) -> HearingResult:
     tinnitus = tinnitus_from_record(saved.get("tinnitus"))
     if manual:
         return HearingResult((), corrections, manual=True, tinnitus=tinnitus)
-    aided = {str(test.get("fingerprint")) for test in saved.get("tests") or [] if isinstance(test, dict)
-             and test.get("aided")}
+    tests = [test for test in saved.get("tests") or [] if isinstance(test, dict)]
+    aided = {str(test.get("fingerprint")) for test in tests if test.get("aided")}
+    replaced = {str(test.get("fingerprint")): _replaced_from_dict(test.get("replaced")) for test in tests}
     decoder = p.StreamDecoder()
     events = decoder.feed(raw) + decoder.flush()
     parts = []
@@ -685,7 +767,7 @@ def from_saved(raw: bytes, saved: dict) -> HearingResult:
         if isinstance(event, p.Frame) and event.kind == p.KIND_PATIENT:
             current = p.device_patient(event)
         elif isinstance(event, (p.ToneAudiogram, p.SpeechAudiogram)):
-            parts.append(Part(event, current, fingerprint(event) in aided))
+            parts.append(Part(event, current, fingerprint(event) in aided, replaced.get(fingerprint(event), frozenset())))
     if not parts:
         raise ValueError("청력검사 원본 자료에 검사가 없습니다")
     return HearingResult(tuple(parts), corrections, tinnitus=tinnitus)
@@ -718,9 +800,17 @@ def _test(index: int, part: Part, patient_index: dict) -> dict:
     return {
         "index": index, "type": part.type, "name": packet.name, "mode": packet.mode, "test": packet.test,
         "serial": packet.serial, "model": packet.model, "aided": part.aided,
+        "replaced": [{"section": section, "kind": kind, "ear": ear} for section, kind, ear in sorted(part.replaced)],
         "device_patient": patient_index.get(part.patient.raw) if part.patient is not None else None,
         "fingerprint": part.fingerprint, "length": len(packet.raw), "packet": packet.raw.hex(),
     }
+
+
+def _replaced_from_dict(saved) -> frozenset:
+    if not isinstance(saved, list):
+        return frozenset()
+    return frozenset((str(entry.get("section")), str(entry.get("kind")), str(entry.get("ear")))
+                     for entry in saved if isinstance(entry, dict) and entry.get("section") in SECTIONS)
 
 
 _ORDER = ("Ac", "Bc", "Spkr", "SpkrA", "AcU", "AcM", "Ac1", "Bc1", "Spkr1", "SpkrA1")

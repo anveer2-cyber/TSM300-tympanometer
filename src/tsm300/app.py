@@ -9,7 +9,7 @@ import traceback
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import serial
 from PySide6.QtCore import QDateTime, QEvent, QLockFile, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
@@ -33,7 +33,9 @@ from .clinic import Clinic
 from .console import available_ports, open_port
 from .hearing import device as hearing_device
 from .hearing.editor import Edited, HearingEditor
-from .hearing.record import HearingResult, MergeError, Part, can_be_aided, describe, device_birth_date, type_of
+from .hearing.record import (
+    HearingResult, MergeError, Part, adding, aid_hint, can_be_aided, describe, device_birth_date, type_of,
+)
 from .hearing.session import fingerprint
 from .listen import RETRY_AFTER, open_file, read_events, show_in_folder
 from .patient import Order, Patient, PatientSource, parse_birth_date
@@ -621,25 +623,47 @@ def _note(text: str) -> QLabel:
     return label
 
 
+class AddTo(NamedTuple):
+    """The hearing sheet on the screen, which the tests received next may be added to."""
+    result: HearingResult
+    about: str
+    """Whose sheet it is and when it was tested, as one line."""
+    chosen: bool
+    """Added to unless the operator says otherwise: the same patient's sheet, of the same day."""
+
+
+class HearingChoice(NamedTuple):
+    result: HearingResult
+    with_patient: bool
+    """The patient in the window is the one the tests are of."""
+    added: bool = False
+    """Added to the sheet on the screen: ``result`` is that sheet's result with the tests added."""
+    replaced: tuple[str, ...] = ()
+    """The places of the sheet whose values were measured again, put in place of the earlier ones."""
+
+
 class HearingReceiveDialog(QDialog):
     """The tests fetched from the audiometer, under the device's patients they were saved for,
     for the operator to choose those of the patient in the window.
 
     Only tests not saved before are listed, unless the operator asks for all of them. The
     newest device patient's new tests are chosen to start with. The chosen tests become one
-    sheet; a test with soundfield curves only may be marked as done with hearing aids.
+    sheet; a test with soundfield curves may be marked as done with hearing aids. When a hearing
+    sheet is on the screen (``add_to``), the chosen tests may instead be added to it: the clinic
+    reads the device after each test, and the tests of one visit go on one sheet.
     """
 
     TEST, AIDED, ORDER = range(3)
 
     def __init__(self, parent: QWidget | None, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
-                 received_at: datetime, moved_to: Patient | None = None) -> None:
+                 received_at: datetime, moved_to: Patient | None = None, add_to: AddTo | None = None) -> None:
         super().__init__(parent)
         self._moved_to = moved_to
         self._download = fetched.download
         self._seen = seen
         self._patient = patient
-        self._choice: tuple[HearingResult, bool] | None = None
+        self._add_to = add_to
+        self._choice: HearingChoice | None = None
         self._tests: dict[tuple[int, int], tuple] = {}
         self._chosen: set[tuple[int, int]] = set()
         self._aided: set[tuple[int, int]] = set()
@@ -648,16 +672,19 @@ class HearingReceiveDialog(QDialog):
         self.setMinimumSize(700, 520)
         layout = QVBoxLayout(self)
 
+        self.add_check = QCheckBox()
+        self.add_check.setStyleSheet("font-size: 16px; font-weight: 700;")
+        self.add_check.setVisible(add_to is not None)
+        if add_to is not None:
+            self.add_check.setText(f"화면의 결과지에 더하기 — {add_to.about}")
+            self.add_check.setChecked(add_to.chosen)
+        layout.addWidget(self.add_check)
+
         self.patient_check = QCheckBox()
         self.patient_note = QLabel()
         self.patient_note.setWordWrap(True)
         if patient.is_empty:
             self.patient_check.setVisible(False)
-            self.patient_note.setText("환자를 고르지 않았습니다. 환자 정보 없이 결과지를 만듭니다. "
-                                      "만든 뒤 환자 정보를 넣고 [이 환자 정보로 저장]을 누르세요."
-                                      + (f"\n받는 동안 고른 {_who(moved_to)} 환자는 다음 검사에 씁니다."
-                                         if moved_to is not None and not moved_to.is_empty else ""))
-            theme.mark(self.patient_note, tone="bad")
         else:
             self.patient_check.setText(f"{_who(patient)} 환자의 검사입니다")
             self.patient_check.setStyleSheet("font-size: 16px; font-weight: 700;")
@@ -666,7 +693,6 @@ class HearingReceiveDialog(QDialog):
         layout.addWidget(self.patient_check)
         layout.addWidget(self.patient_note)
         self._patient_is_new = patient_is_new
-        self._show_patient_note()
 
         tests = list({fingerprint(test): test for test in self._download.tests}.values())
         new = [test for test in tests if fingerprint(test) not in seen]
@@ -697,9 +723,15 @@ class HearingReceiveDialog(QDialog):
         layout.addWidget(_note(
             "이 환자의 검사에 체크하세요. 체크한 검사가 결과지 한 장이 됩니다 (순음 + 어음 + 고주파).\n"
             "보청기를 끼고 한 음장검사는 [보청기 착용]에 체크하면 같은 결과지에 '음장 보청기'로 들어갑니다.\n"
+            "검사를 하나 할 때마다 받으면 [화면의 결과지에 더하기]로 한 장에 모읍니다. 장비가 앞 검사의 곡선을 다시 "
+            "보내면 한 번만 넣습니다.\n"
             f"검사일시는 받은 시각({received_at:%Y-%m-%d %H:%M})으로 적습니다. 다르면 만든 뒤 [화면의 결과지 고치기]에서 고칩니다."))
         self.problem_label = ToneLabel("tone", fixed="bad", hide_empty=False)
         layout.addWidget(self.problem_label)
+        self.replace_check = QCheckBox("값이 다른 곡선은 새로 받은 값으로 바꾸기 (다시 잰 경우)")
+        self.replace_check.setVisible(False)
+        self.replace_check.toggled.connect(lambda _: self.problem_label.setText(""))
+        layout.addWidget(self.replace_check)
         buttons = QDialogButtonBox()
         self.ok_button = buttons.addButton("결과지 만들기", QDialogButtonBox.ButtonRole.AcceptRole)
         theme.mark(self.ok_button, kind="hearing")
@@ -707,6 +739,8 @@ class HearingReceiveDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.add_check.toggled.connect(self._show_adding)
+        self._show_adding()
 
         # A test can come twice in one reading: old firmware pushes the newest test as soon as it is
         # asked who it is, before the memory follows. The copy under its patient is the one listed.
@@ -729,9 +763,14 @@ class HearingReceiveDialog(QDialog):
                             if key[0] == newest and fresh and type_of(test)}
         self._fill()
 
-    def choice(self) -> tuple[HearingResult, bool] | None:
-        """The sheet made of the chosen tests, and whether it is the patient's in the window."""
+    def choice(self) -> HearingChoice | None:
+        """The sheet made of the chosen tests, whether it is the patient's in the window, and
+        whether it is the sheet on the screen with the tests added."""
         return self._choice
+
+    def adds(self) -> bool:
+        """The chosen tests are to be added to the sheet on the screen."""
+        return self._add_to is not None and self.add_check.isChecked()
 
     def chosen_keys(self) -> set[tuple[int, int]]:
         return set(self._chosen)
@@ -754,16 +793,52 @@ class HearingReceiveDialog(QDialog):
         for key in keys:
             group, test, _, _ = self._tests[key]
             parts.append(Part(test, group.patient, key in self._aided))
+        if self.adds():
+            try:
+                result, replaced = adding(self._add_to.result, tuple(parts), self.replace_check.isChecked())
+            except MergeError as error:
+                self.problem_label.setText(self._adding_problem(error))
+                return
+            self._choice = HearingChoice(result, False, True, replaced)
+            super().accept()
+            return
         try:
             result = HearingResult(tuple(parts))
         except MergeError as error:
             self.problem_label.setText(f"⚠ {error}")
             return
-        self._choice = (result, not self._patient.is_empty and self.patient_check.isChecked())
+        self._choice = HearingChoice(result, not self._patient.is_empty and self.patient_check.isChecked())
         super().accept()
+
+    def _adding_problem(self, error: MergeError) -> str:
+        """What to do about tests that cannot be added as they are. A value the sheet holds that
+        came again with others was measured again, or with the aid in on the same output."""
+        if error.slot is None or error.held_by is None or error.held_by >= len(self._add_to.result.parts):
+            return f"⚠ {error}"
+        self.replace_check.setVisible(True)
+        return (f"⚠ {error.what} 값이 화면의 결과지에 있는 것과 다릅니다.{aid_hint(error.slot[1])}"
+                " 다시 잰 것이면 아래 [값이 다른 곡선은 새로 받은 값으로 바꾸기]에 체크하세요.")
+
+    def _show_adding(self) -> None:
+        adds = self.adds()
+        self.patient_check.setVisible(not adds and not self._patient.is_empty)
+        self.ok_button.setText("결과지에 더하기" if adds else "결과지 만들기")
+        self.replace_check.setVisible(adds and self.replace_check.isChecked())
+        self.problem_label.setText("")
+        if adds:
+            self.patient_note.setText("체크한 검사를 화면의 결과지에 더해 같은 결과지로 저장합니다. 환자 정보는 그 결과지의 것을 "
+                                      "씁니다. 다른 결과지로 만들려면 위의 체크를 끄세요.")
+            theme.mark(self.patient_note, tone="plain")
+            return
+        self._show_patient_note()
 
     def _show_patient_note(self) -> None:
         if self._patient.is_empty:
+            self.patient_note.setText("환자를 고르지 않았습니다. 환자 정보 없이 결과지를 만듭니다. "
+                                      "만든 뒤 환자 정보를 넣고 [이 환자 정보로 저장]을 누르세요."
+                                      + (f"\n받는 동안 고른 {_who(self._moved_to)} 환자는 다음 검사에 씁니다."
+                                         if self._moved_to is not None and not self._moved_to.is_empty else ""))
+            theme.mark(self.patient_note, tone="bad")
             return
         moved = self._moved_to
         if self.patient_check.isChecked():
@@ -803,7 +878,8 @@ class HearingReceiveDialog(QDialog):
             self.tree.addTopLevelItem(heading)
             for key in keys:
                 _, test, order, fresh = self._tests[key]
-                text = describe(test) + ("" if fresh else "  (이미 받음)")
+                on_screen = self._add_to is not None and fingerprint(test) in self._add_to.result.fingerprints
+                text = describe(test) + ("  (화면의 결과지에 있음)" if on_screen else "" if fresh else "  (이미 받음)")
                 item = QTreeWidgetItem([text, "", str(order)])
                 if type_of(test):
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
@@ -1026,6 +1102,7 @@ class MainWindow(QMainWindow):
         """The patient put in the form whole (from the records, or as a result was saved for them)."""
         self._hearing_for: tuple[Patient, bool] = (Patient(), False)
         self._hearing_moved: Patient | None = None
+        self._hearing_add_to: AddTo | None = None
         """The patient in the form when [청력검사기에서 받기] was pressed, and whether they were new then."""
         self._unsent: list[Path] = []
         """Sheets that could not be sent to 상쾌한캡처 just now and are tried again every minute."""
@@ -2564,15 +2641,21 @@ class MainWindow(QMainWindow):
         self._hearing_log = fetched.log
         logged = f"\n주고받은 기록: {fetched.log.name}" if fetched.log else ""
         next_is_new = self._patient_is_new
+        self._hearing_add_to = self._sheet_to_add_to(patient, received_at)
         try:
             choice = self._choose_hearing(fetched, seen, patient, patient_is_new, received_at)
         finally:
             self._hearing_moved = None
+            add_to, self._hearing_add_to = self._hearing_add_to, None
         if choice is None:
             self._hearing_text = "받은 검사로 결과지를 만들지 않았습니다. 다시 하려면 [청력검사기에서 받기]를 누르세요." + logged
             self._show_hearing()
             return
-        result, with_patient = choice
+        choice = HearingChoice(*choice)
+        if choice.added:
+            self._add_received(choice, add_to, fetched.download, seen, seen_tests, received_at, logged)
+            return
+        result, with_patient = choice.result, choice.with_patient
         if not self._result_arrived(result, patient if with_patient else Patient(), received_at):
             self._hearing_text = ""
             self._show_hearing()
@@ -2593,6 +2676,54 @@ class MainWindow(QMainWindow):
             self._hearing_text += (f" 아직 결과지로 만들지 않은 새 검사가 {len(left)}건 있습니다. "
                                    "다른 환자의 것이면 그 환자를 고른 뒤 다시 받으세요.")
         self._hearing_text += logged
+        self._show_hearing()
+
+    def _sheet_to_add_to(self, patient: Patient, received_at: datetime) -> AddTo | None:
+        """The hearing sheet on the screen, when the tests just received may be added to it: it is
+        added to unless the operator says otherwise when it is the same patient's, of the same day."""
+        shown = self._measurement
+        if not isinstance(shown, HearingResult) or shown.manual or self._sheet is None or self._sending:
+            return None
+        sheet_patient, tested_at = self._sheet_patient, self._sheet_tested_at or self._received_at
+        same = (not patient.is_empty and (patient.chart_no, patient.name) == (sheet_patient.chart_no, sheet_patient.name)
+                and tested_at.date() == received_at.date())
+        return AddTo(shown, f"{_who(sheet_patient) or '환자 정보 없음'} · {tested_at:%Y-%m-%d %H:%M} 결과지", same)
+
+    def _add_received(self, choice: HearingChoice, add_to: AddTo | None, download, seen: set[str], seen_tests,
+                      received_at: datetime, logged: str) -> None:
+        """Saves the sheet on the screen again with the tests chosen added to it. What was typed in
+        its boxes is saved with it; a sheet sent already is not sent again by itself, as when its
+        values are corrected."""
+        if add_to is None or self._measurement is not add_to.result or self._sheet is None:
+            self._hearing_text = ("⚠ 받는 동안 화면의 결과지가 바뀌어 검사를 더하지 못했습니다. 더할 결과지를 "
+                                  "[지난 결과 열기...]로 연 뒤 [청력검사기에서 받기]를 다시 누르세요." + logged)
+            self._show_hearing()
+            return
+        had = set(add_to.result.fingerprints)
+        added = [part.fingerprint for part in choice.result.parts if part.fingerprint not in had]
+        if not self._save_again(self._sheet_patient, self._note_text(),
+                                send=self._settings.cap_on and not self._in_capture(),
+                                tested_at=self._tested_value(), measurement=choice.result):
+            self._hearing_text = f"⚠ 받은 검사를 결과지에 더하지 못했습니다. {self._last_save_error}" + logged
+            self._show_hearing()
+            return
+        try:
+            seen_tests.add(added, self._sheet.name, received_at)
+        except OSError as error:
+            self._problem = (f"⚠ 받은 검사를 기억해 두지 못했습니다: {error}\n"
+                             "다음에 받을 때 이 검사가 새 검사로 다시 보일 수 있습니다.")
+            self._show_state()
+        text = (f"✔ 청력검사기에서 받은 검사 {len(added)}건을 화면의 결과지에 더했습니다 "
+                f"(이 결과지의 검사 {len(choice.result.parts)}건).")
+        repeated = choice.result.repeated - add_to.result.repeated
+        if repeated:
+            text += f" 결과지에 이미 있는 것과 같은 곡선 {repeated}개는 한 번만 넣었습니다."
+        if choice.replaced:
+            text += f" 다시 잰 값으로 바꾼 곳: {', '.join(choice.replaced)}."
+        left = [test for _, test in download.new_since(seen | set(choice.result.fingerprints)) if type_of(test)]
+        if left:
+            text += f" 아직 결과지에 넣지 않은 새 검사가 {len(left)}건 있습니다."
+        self._hearing_text = text + logged
         self._show_hearing()
 
     def edit_hearing_values(self) -> None:
@@ -2707,10 +2838,15 @@ class MainWindow(QMainWindow):
         return hearing_device.SeenTests(folder / hearing_device.SEEN_FILE)
 
     def _ask_hearing(self, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
-                     received_at: datetime) -> tuple | None:
-        dialog = HearingReceiveDialog(self, fetched, seen, patient, patient_is_new, received_at,
-                                      moved_to=self._hearing_moved)
+                     received_at: datetime) -> HearingChoice | None:
+        dialog = self.hearing_dialog(fetched, seen, patient, patient_is_new, received_at)
         return dialog.choice() if dialog.exec() == QDialog.DialogCode.Accepted else None
+
+    def hearing_dialog(self, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
+                       received_at: datetime) -> HearingReceiveDialog:
+        """The question about the tests just received, as the window asks it."""
+        return HearingReceiveDialog(self, fetched, seen, patient, patient_is_new, received_at,
+                                    moved_to=self._hearing_moved, add_to=self._hearing_add_to)
 
     def _show_hearing(self) -> None:
         shown = self._settings.hearing_on or self._receiving

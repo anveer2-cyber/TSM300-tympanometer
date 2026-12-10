@@ -24,7 +24,7 @@ from tsm300 import app as app_module  # noqa: E402
 from tsm300.app import MANUAL_LABEL, VALUES_LABEL, HearingReceiveDialog, MainWindow  # noqa: E402
 from tsm300.hearing import device  # noqa: E402
 from tsm300.hearing.editor import NOT_SAVED, HearingEditor, bad_cell  # noqa: E402
-from tsm300.hearing.record import HearingResult, can_be_aided  # noqa: E402
+from tsm300.hearing.record import HearingResult, only_soundfield  # noqa: E402
 from tsm300.patient import Patient  # noqa: E402
 from tsm300.protocol import parse_message  # noqa: E402
 from tsm300.settings import Settings  # noqa: E402
@@ -79,7 +79,7 @@ def choose_practice(window, fetched, seen, patient, patient_is_new, received_at)
     """Ticks the made-up hearing-aid patient's four tests, the soundfield-only ones as done with the aid."""
     dialog = HearingReceiveDialog(window, fetched, seen, patient, patient_is_new, received_at)
     for key in dialog.chosen_keys():
-        if can_be_aided(dialog._tests[key][1]):
+        if only_soundfield(dialog._tests[key][1]):
             dialog.set_chosen(key, True, aided=True)
     dialog.accept()
     return dialog.choice()

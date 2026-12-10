@@ -23,9 +23,9 @@ from hearing_fakes import Audiometer, Bench, Clock, Silent, Unplugged  # noqa: E
 from tsm300 import app as app_module  # noqa: E402
 from tsm300.app import HEARING_LABEL, HearingReceiveDialog, MainWindow, SettingsDialog, run_in_background  # noqa: E402
 from tsm300.hearing import device  # noqa: E402
-from tsm300.hearing.record import HearingResult, can_be_aided  # noqa: E402
+from tsm300.hearing.record import HearingResult, only_soundfield  # noqa: E402
 from tsm300.hearing.samples import DEMO_SERIAL, tonal  # noqa: E402
-from tsm300.hearing.simulator import Behaviour, SimulatedAudiometer  # noqa: E402
+from tsm300.hearing.simulator import Behaviour, Memory, SimulatedAudiometer  # noqa: E402
 from tsm300.patient import Order, Patient  # noqa: E402
 from tsm300.protocol import parse_message  # noqa: E402
 from tsm300.settings import Settings  # noqa: E402
@@ -86,17 +86,22 @@ class Operator:
     (or ``SOUNDFIELD_ONLY``: every ticked test with soundfield curves only), whether to show those
     saved before, and whether to confirm the patient."""
 
-    def __init__(self, choose=None, aided=(), show_all=False, patient=None, cancel=False) -> None:
+    def __init__(self, choose=None, aided=(), show_all=False, patient=None, cancel=False, add=None,
+                 replace=False) -> None:
         self.choose, self.show_all, self.patient, self.cancel = choose, show_all, patient, cancel
+        self.add, self.replace = add, replace
         self.aided = aided if aided == SOUNDFIELD_ONLY else set(aided)
         self.dialogs: list[HearingReceiveDialog] = []
         self.offered: list[set] = []
 
     def __call__(self, window, fetched, seen, patient, patient_is_new, received_at):
-        dialog = HearingReceiveDialog(window, fetched, seen, patient, patient_is_new, received_at,
-                                      moved_to=window._hearing_moved)  # as the window's own question does
+        dialog = window.hearing_dialog(fetched, seen, patient, patient_is_new, received_at)  # as the window asks
         self.dialogs.append(dialog)
         self.offered.append(dialog.chosen_keys())
+        if self.add is not None:
+            dialog.add_check.setChecked(self.add)
+        if self.replace:
+            dialog.replace_check.setChecked(True)
         if self.show_all:
             dialog.all_check.setChecked(True)
         if self.choose is not None:
@@ -106,7 +111,7 @@ class Operator:
                 dialog.set_chosen(key, True)
         aided = self.aided
         if aided == SOUNDFIELD_ONLY:
-            aided = {key for key in dialog.chosen_keys() if can_be_aided(dialog._tests[key][1])}
+            aided = {key for key in dialog.chosen_keys() if only_soundfield(dialog._tests[key][1])}
         for key in aided:
             dialog.set_chosen(key, True, aided=True)
         if self.patient is not None:
@@ -240,14 +245,14 @@ def test_tests_saved_before_can_be_shown_and_made_into_a_sheet_again(qapp, resul
     window.set_patient(KIM)
     window.hearing_button.click()
 
-    window.operator.choose, window.operator.show_all = PRACTICE, True
+    window.operator.choose, window.operator.show_all, window.operator.add = PRACTICE, True, False
     window.set_patient(KIM)
     window.hearing_button.click()
 
     dialog = window.operator.dialogs[1]
     items = [dialog.tree.topLevelItem(3).child(index).text(0) for index in range(4)]
-    assert all(text.endswith("(이미 받음)") for text in items)
-    assert f"{STEM}_12345_2.json" in saved(results)
+    assert all(text.endswith("(화면의 결과지에 있음)") for text in items)
+    assert f"{STEM}_12345_2.json" in saved(results)                             # a sheet of its own, the box unticked
 
     dialog.all_check.setChecked(False)  # hidden again, they are no longer chosen
     assert dialog.chosen_keys() == set()
@@ -270,6 +275,120 @@ def test_the_same_soundfield_twice_is_refused_until_the_second_is_marked_as_aide
     dialog.set_chosen((3, 3), aided=True)
     dialog.accept()
     assert isinstance(dialog.choice()[0], HearingResult)
+
+
+# ----- one test at a time, onto one sheet ------------------------------------------------------------
+
+AC_R = ({500: 30, 1000: 35, 2000: 40, 4000: 50}, None)
+UNAIDED_R, UNAIDED_L = ({500: 55, 1000: 60, 2000: 60}, None), ({500: 50, 1000: 55, 2000: 65}, None)
+AIDED_R, AIDED_L = ({500: 35, 1000: 35, 2000: 40}, None), ({500: 30, 1000: 40, 2000: 45}, None)
+
+
+class Screen:
+    """An audiometer like the clinic's R27A: no patients, and the one test on its screen, which
+    keeps what was measured until it is switched off and is sent whole at each reading."""
+
+    def __init__(self) -> None:
+        self.audiometer = Audiometer(memory=Memory())
+
+    def shows(self, curves: dict) -> None:
+        self.audiometer.memory.groups[:] = []
+        self.audiometer.memory.add_without_patient([tonal(curves, serial=DEMO_SERIAL)])
+
+
+def test_soundfield_read_after_each_test_goes_onto_the_sheet_on_the_screen(qapp, results):
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window.set_patient(KIM)
+
+    screen.shows({"Ac R": AC_R, "Spkr R": UNAIDED_R})               # without the aid, right
+    window.hearing_button.click()
+    assert window.operator.dialogs[0].add_check.isHidden()            # nothing on the screen yet to add to
+    assert saved(results) == [f"{STEM}_12345.bin", f"{STEM}_12345.jpg", f"{STEM}_12345.json"]
+
+    screen.shows({"Ac R": AC_R, "Spkr R": UNAIDED_R, "Spkr L": UNAIDED_L})    # then left; the screen keeps the right
+    window.hearing_button.click()
+    dialog = window.operator.dialogs[1]
+    assert not dialog.add_check.isHidden() and dialog.add_check.isChecked()
+    assert dialog.add_check.text() == "화면의 결과지에 더하기 — 김하나 (12345) · 2026-11-27 10:30 결과지"
+    assert dialog.patient_check.isHidden() and dialog.ok_button.text() == "결과지에 더하기"
+    assert "결과지에 이미 있는 것과 같은 곡선 2개는 한 번만" in window.hearing_label.text()
+
+    window.operator.aided = {(0, 0)}                                  # with the aid: marked, though Ac R comes too
+    for curves in ({"Ac R": AC_R, "Spkr R": AIDED_R, "Spkr L": UNAIDED_L},      # the aid in, right, on SPKR again
+                   {"Ac R": AC_R, "Spkr R": AIDED_R, "Spkr L": AIDED_L}):       # and left
+        screen.shows(curves)
+        window.operator.dialogs.clear()
+        window.hearing_button.click()
+        assert window.operator.dialogs[0].adds()
+
+    assert saved(results) == [f"{STEM}_12345.bin", f"{STEM}_12345.jpg", f"{STEM}_12345.json"]   # still one sheet
+    record = record_of(results, f"{STEM}_12345")
+    assert [test["aided"] for test in record["tests"]] == [False, False, True, True]
+    levels = {(curve["kind"], curve["ear"]): curve["points"][0]["level_db_hl"] for curve in record["tone"]["curves"]}
+    assert levels == {("Ac", "R"): 30, ("Spkr", "R"): 55, ("Spkr", "L"): 50, ("SpkrA", "R"): 35, ("SpkrA", "L"): 30}
+    assert "검사 1건을 화면의 결과지에 더했습니다 (이 결과지의 검사 4건)" in window.hearing_label.text()
+    assert len(seen(results)) == 4
+    again = load_result(results / f"{STEM}_12345.jpg").measurement
+    assert again.tone_curve("SpkrA", "L").at(500).level == 30 and again.repeated == 6
+
+
+def test_another_patients_sheet_is_not_added_to_unless_ticked(qapp, results):
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window.set_patient(KIM)
+    screen.shows({"Ac R": AC_R})
+    window.hearing_button.click()
+
+    window.set_patient(LEE)
+    screen.shows({"Ac R": UNAIDED_R})
+    window.hearing_button.click()
+
+    dialog = window.operator.dialogs[1]
+    assert not dialog.add_check.isHidden() and not dialog.add_check.isChecked()
+    assert not dialog.patient_check.isHidden() and dialog.ok_button.text() == "결과지 만들기"
+    assert f"{STEM}_67890.json" in saved(results) and f"{STEM}_12345.json" in saved(results)
+
+
+def test_a_value_measured_again_is_put_in_place_of_the_one_on_the_sheet_when_the_operator_says_so(qapp, results):
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window.set_patient(KIM)
+    screen.shows({"Ac R": AC_R})
+    window.hearing_button.click()
+
+    screen.shows({"Ac R": ({500: 30, 1000: 35, 2000: 45, 4000: 55}, None)})
+    window.hearing_button.click()
+
+    dialog = window.operator.dialogs[1]
+    assert dialog.choice() is None
+    assert "순음 기도 오른쪽 값이 화면의 결과지에 있는 것과 다릅니다" in dialog.problem_label.text()
+    assert not dialog.replace_check.isHidden()
+    assert "만들지 않았습니다" in window.hearing_label.text()
+
+    window.operator.replace = True
+    window.hearing_button.click()
+
+    assert saved(results) == [f"{STEM}_12345.bin", f"{STEM}_12345.jpg", f"{STEM}_12345.json"]
+    record = record_of(results, f"{STEM}_12345")
+    assert record["tests"][0]["replaced"] == [{"section": "tone", "kind": "Ac", "ear": "R"}]
+    assert record["tone"]["curves"][0]["points"][2]["level_db_hl"] == 45
+    assert "다시 잰 값으로 바꾼 곳: 순음 기도 오른쪽" in window.hearing_label.text()
+
+
+def test_what_was_typed_in_the_boxes_is_kept_when_tests_are_added(qapp, results):
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window.set_patient(KIM)
+    screen.shows({"Spkr R": UNAIDED_R})
+    window.hearing_button.click()
+    window.note_edit.setPlainText("보청기 처음 착용")
+
+    screen.shows({"Spkr R": UNAIDED_R, "Spkr L": UNAIDED_L})
+    window.hearing_button.click()
+
+    record = record_of(results, f"{STEM}_12345")
+    assert record["note"] == "보청기 처음 착용" and len(record["tests"]) == 2
 
 
 def test_cancelling_saves_nothing(qapp, results):

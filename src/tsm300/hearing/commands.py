@@ -16,7 +16,7 @@ from ..console import Console
 from ..patient import Patient
 from . import device
 from .pta import average
-from .record import EAR_NAMES, KIND_NAMES, HearingResult, Part, can_be_aided, describe, type_of
+from .record import EAR_NAMES, KIND_NAMES, HearingResult, Part, can_be_aided, describe, only_soundfield, type_of
 
 DEMO_PATIENT = Patient("00000", "견본 환자", "여", date(1955, 5, 20))
 DEMO_NOTE = ("견본 데이터입니다. 실제 환자가 아닙니다.\n"
@@ -84,7 +84,7 @@ def summary(fetched: device.Fetched) -> list[str]:
         lines.append(heading)
         for test in group.tests:
             order += 1
-            mark = " (보청기 착용 표시 가능: 음장만 있음)" if can_be_aided(test) else ""
+            mark = " (보청기 착용 표시 가능: 음장 있음)" if can_be_aided(test) else ""
             # ':' rather than the dash, which a Korean Windows console writes as '?'
             lines.append(f"  {order}. {describe(test).replace(' — ', ': ')}{mark}")
             lines += [f"     {line}" for line in _values(test)]
@@ -128,7 +128,7 @@ def demo_result() -> HearingResult:
     fetched = device.fetch(device.opener_for(device.SIMULATOR))
     group = fetched.download.groups[-1]
     # In this made-up memory, the tests with soundfield curves only were done with the aid in.
-    return HearingResult(tuple(Part(test, group.patient, can_be_aided(test)) for test in group.tests))
+    return HearingResult(tuple(Part(test, group.patient, only_soundfield(test)) for test in group.tests))
 
 
 def demo(args, console: Console, now=datetime.now) -> int:
