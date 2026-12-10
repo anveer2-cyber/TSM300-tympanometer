@@ -23,7 +23,9 @@ from . import protocol as p
 @dataclass
 class Behaviour:
     answer_identification: str = "KI"
-    """'KI' (serial number), 'KI+ACK' or 'ACK' (ack with the protocol version only)."""
+    """'KI' (serial number), 'KI+ACK' or 'ACK' (ack with the protocol version only); or 'ACK then KI':
+    an ack with the protocol version and then the serial number, to every identification, as the
+    clinic's R27A (firmware 2.03) did on 2026-12-10."""
     ack_at_end: bool = True
     chunk: int = 64
     """Bytes handed over per read, like a USB full-speed packet."""
@@ -137,6 +139,10 @@ class SimulatedAudiometer:
         number = command[4]
         if number == p.SYNC and self.behaviour.pushes:
             pass  # the old firmware path: it sends, it does not answer
+        elif number == p.SYNC and self.behaviour.answer_identification == "ACK then KI":
+            self._outgoing += self._ack(self.behaviour.protocol_version)
+            self._outgoing += p.frame(p.KIND_IDENTIFICATION, self.memory.serial.encode("ascii") + b"\x00")
+            self._identified = True
         elif number == p.SYNC:
             answer = self.behaviour.answer_identification
             if "KI" in answer and not self._identified:

@@ -2,7 +2,7 @@ import pytest
 
 from tsm300.hearing import protocol as p
 from tsm300.hearing.samples import DEMO_SERIAL, demo_memory, tonal
-from tsm300.hearing.session import Session, SessionError, fingerprint
+from tsm300.hearing.session import ANSWERED, Session, SessionError, fingerprint
 from tsm300.hearing.simulator import Behaviour, Memory, SimulatedAudiometer
 
 
@@ -210,3 +210,77 @@ def test_everything_sent_and_received_is_logged():
     got = b"".join(b for d, b in log if d == "<DEV")
     assert sent.count(b"KC") == 3
     assert got.count(DEMO_SERIAL.encode()) >= 6
+
+
+# --- the clinic's R27A, 2026-12-10 -------------------------------------------------------------
+# It answered every identification with an ack and then its serial number, a byte at a time, so
+# the second identification's ack came only after "get all". That ack was taken for "that was
+# everything": the download ended with no test, and its test went by unread while closing.
+
+R27A = "R27A21C000555"  # made up
+
+
+def r27a_memory() -> Memory:
+    memory = Memory(serial=R27A)
+    memory.add_without_patient([tonal({"Ac R": ({500: 20, 1000: 20, 2000: 20}, None)}, serial=R27A)])
+    return memory
+
+
+def test_a_late_answer_to_the_identification_is_not_taken_for_the_end_of_the_download():
+    session, device, _ = session_with(Behaviour(answer_identification="ACK then KI", chunk=1, protocol_version=4),
+                                      r27a_memory())
+    assert session.connect() == ANSWERED
+    result = session.download()
+    assert len(result.tests) == 1 and result.finished and result.serial == R27A
+    assert device.test_acks == 1  # a test with no device patient is answered with KC 07, as the maker does
+
+
+class Script:
+    """A device whose answer to each command is written out byte for byte, handed over one byte per read."""
+
+    def __init__(self, clock: Clock, answers: dict[int, bytes]) -> None:
+        self.clock, self.answers = clock, answers
+        self.out = bytearray()
+        self.written: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.written.append(bytes(data))
+        self.out += self.answers.get(data[4], b"")
+
+    def read(self) -> bytes:
+        if not self.out:
+            self.clock.now += 0.5
+            return b""
+        byte = bytes(self.out[:1])
+        del self.out[:1]
+        return byte
+
+    def close(self) -> None:
+        pass
+
+
+def ack(value: int) -> bytes:
+    return p.frame(p.KIND_COMMAND, bytes([p.ACK, value]).ljust(10, b"\x00"))
+
+
+def test_tests_that_come_after_the_end_signal_are_kept():
+    clock = Clock()
+    test = tonal({"Ac R": ({1000: 30}, None)}, serial=R27A)
+    serial = p.frame(p.KIND_IDENTIFICATION, R27A.encode("ascii") + b"\x00")
+    link = Script(clock, {p.SYNC: serial, p.GET_ALL: ack(0) + test + ack(0)})
+    session = Session(link, clock=clock)
+    session.identify()
+    result = session.download()
+    assert len(result.tests) == 1 and result.finished
+
+
+def test_an_ack_with_the_protocol_version_after_get_all_is_not_the_end():
+    clock = Clock()
+    test = tonal({"Ac R": ({1000: 30}, None)}, serial=R27A)
+    serial = p.frame(p.KIND_IDENTIFICATION, R27A.encode("ascii") + b"\x00")
+    # the ack answering the identification comes late, then a long pause, then the tests
+    link = Script(clock, {p.SYNC: serial, p.GET_ALL: ack(4) + test + ack(0)})
+    session = Session(link, clock=clock)
+    session.identify()
+    result = session.download()
+    assert len(result.tests) == 1 and result.finished

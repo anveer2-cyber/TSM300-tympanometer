@@ -158,3 +158,18 @@ def test_hearing_check_says_when_the_device_sent_its_tests_by_itself():
 
     assert "끝 신호 없음(기기가 묻기 전에 스스로 보냄)" in lines[1]
     assert all("—" not in line for line in lines)  # a Korean Windows console would write '?'
+
+
+@pytest.mark.parametrize("press_at", [0.0, 6.0])
+def test_the_clinics_r27a_that_answers_every_identification_late_with_an_ack_and_its_serial(press_at, tmp_path):
+    # 2026-12-10: the ack answering the second identification came after "get all", a byte at a
+    # time, and was taken for the end: nothing was received, and the tests went by while closing.
+    bench = Bench(Behaviour(answer_identification="ACK then KI", chunk=1, protocol_version=4, needs_button=True),
+                  r27a_screen(), press_at=press_at)
+
+    fetched = bench.fetch(log_folder=tmp_path)
+
+    assert len(fetched.download.tests) == 3 and fetched.download.finished and not fetched.warnings
+    assert fetched.download.serial == R27A
+    assert only_reading(bench)
+    assert "검사 3건, 끝 신호 있음" in fetched.log.read_text(encoding="utf-8")

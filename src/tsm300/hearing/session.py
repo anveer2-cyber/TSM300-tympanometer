@@ -6,7 +6,15 @@ The order and the bytes are the maker's program's own over USB (docs/hearing/통
     download      PC  KC 16 again                             device  KC ack (protocol version)
                   PC  KC 01 (get all)                         device  KA patient, KT test, KT test,
                                                                       KA patient, KT ..., KC ack
+                  (and listened to a moment more: what comes then is kept too)
     close         (the device is let finish)  PC  KC 07  (and listened to a moment more)
+
+Answers may come late. The clinic's R27A (firmware 2.03, 2026-12-10) answers every identification
+with an ack and then its serial number, a byte at a time, so the second identification's ack
+arrives only after "get all". An ack carrying a protocol version (``answers_identification``) is
+therefore never taken for the end of a download; and a download goes on listening for a moment
+after its end, keeping what comes. The maker's program never ends a USB download on an ack at all:
+it reads until its window is closed.
 
 The operator may have to press Connect to PC on the device first, and may press it only after
 asking here, so ``connect`` keeps asking for a while. A device may also send its tests by
@@ -242,21 +250,22 @@ class Session:
                     self.serial = event.packet.serial
                 if progress:
                     progress(len(kept))
+            elif answers_identification(event):
+                self._note(event)  # a late answer to an identification, not the end
             elif isinstance(event, p.Frame) and event.command in (p.ACK, p.NACK):
                 return not pushed
             else:
                 self._note(event)
             return False
 
-        while not finished:
+        while True:
             now = self._clock()
-            if now - last > quiet or now - start > limit:
+            if now - start > limit or now - last > (LINGER if finished else quiet):
                 break
             for event in self._events(last + quiet):
                 last = self._clock()
                 if take(event):
-                    finished = True
-                    break
+                    finished = True  # then listened to for LINGER more seconds, keeping what comes
         if not finished:
             # The device went quiet without its closing ack: whole packets still waiting behind a
             # broken one are recovered rather than lost.
@@ -304,6 +313,13 @@ class Session:
     def _version_from(self, ack: p.Frame) -> None:
         if len(ack.data) > 1 and 0 < ack.data[1] < 4:
             self.protocol_version = ack.data[1]
+
+
+def answers_identification(event) -> bool:
+    """An ack that answers an identification: it carries the device's protocol version (1 to 3 in
+    the maker's program, 4 from the clinic's R27A). The ack that ends a download carries 0."""
+    return (isinstance(event, p.Frame) and event.command == p.ACK and len(event.data) > 1
+            and 1 <= event.data[1] <= 4)
 
 
 def _is_answer(event) -> bool:
