@@ -2727,9 +2727,9 @@ def test_with_examiners_put_in_output_asks_who_did_it_and_prints_their_short_for
     (question,) = who.asked
     assert (question.short, question.room, question.action) == ("", "", "출력")
     assert question.about == "김하나 (12345) · 임피던스 결과지" and question.staff == PRESETS
-    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ · 검사실: 2검사실\n왼쪽 귀 재검"
+    assert note_of(results, "20261126_211205_12345") == "2검사실, KMJ\n왼쪽 귀 재검"
     assert printed == ["20261126_211205_12345.jpg"]
-    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"].startswith("검사자: KMJ")
+    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"].startswith("2검사실, KMJ")
     assert shown_folders == [results / f"{FILED_KIM}.jpg"]              # the folder it was filed in, opened
     assert window.staff_picker.choice() == ("KMJ", "2검사실")
     assert staff_file.load(results.parent / "settings").room == "2검사실"  # chosen again for the next result
@@ -2764,17 +2764,17 @@ def test_a_name_clicked_above_the_memo_goes_into_it_and_is_confirmed_once_before
     window.staff_picker.examiner_buttons["KMJ"].click()
     window.staff_picker.room_buttons["1검사실"].click()
 
-    assert window.note_edit.toPlainText() == "검사자: KMJ · 검사실: 1검사실"
+    assert window.note_edit.toPlainText() == "1검사실, KMJ"
     assert window.staff_hint.text() == "" and note_of(results, "20261126_211205_12345") == ""
     window.note_button.click()                                           # [검사일시 · 메모 저장] asks too
     (question,) = who.asked
     assert (question.short, question.room, question.action) == ("KMJ", "1검사실", "저장")
-    assert note_of(results, "20261126_211205_12345") == "검사자: LSJ · 검사실: 1검사실"  # as answered
+    assert note_of(results, "20261126_211205_12345") == "1검사실, LSJ"  # as answered
     assert window.staff_picker.examiner_buttons["LSJ"].isChecked()
     window.print_button.click()
     assert len(who.asked) == 1 and printed == ["20261126_211205_12345.jpg"]
 
-    window.note_edit.setPlainText("검사자: KMJ")                         # typed by hand: the buttons follow
+    window.note_edit.setPlainText("KMJ\n재검")                           # typed by hand: the buttons follow
     assert window.staff_picker.choice() == ("KMJ", "")
 
 
@@ -2784,7 +2784,7 @@ def test_the_room_chosen_once_is_chosen_for_the_next_results_also_after_a_restar
     window.staff_picker.room_buttons["2검사실"].click()                   # before any result: for the next one
     window.set_patient(KIM)
     window.handle_event(BOTH)
-    assert note_of(results, "20261126_211205_12345") == "검사실: 2검사실"
+    assert note_of(results, "20261126_211205_12345") == "2검사실"
     assert window.staff_picker.choice() == ("", "2검사실")
     window.close()
 
@@ -2792,7 +2792,7 @@ def test_the_room_chosen_once_is_chosen_for_the_next_results_also_after_a_restar
     assert again.staff_picker.choice() == ("", "2검사실")
     again.set_patient(LEE)
     again.handle_event(LEFT_ONLY)
-    assert note_of(results, "20261126_211205_67890") == "검사실: 2검사실"
+    assert note_of(results, "20261126_211205_67890") == "2검사실"
 
 
 def test_with_sending_on_a_sheet_goes_to_capture_only_once_somebody_said_who_did_the_test(qapp, results, monkeypatch):
@@ -2808,7 +2808,7 @@ def test_with_sending_on_a_sheet_goes_to_capture_only_once_somebody_said_who_did
     window.output_button.click()
 
     assert sender.sent == [("20261126_211205_12345.jpg", KIM, date(2026, 11, 26))]
-    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ"
+    assert note_of(results, "20261126_211205_12345") == "KMJ"
 
 
 def test_a_sheet_left_unsent_for_want_of_an_examiner_is_pointed_out_and_asked_about_on_closing(qapp, results):
@@ -2840,7 +2840,7 @@ def test_without_examiners_nothing_is_asked_and_sheets_go_as_before(qapp, result
     window.set_patient(KIM)
     window.handle_event(BOTH)
 
-    assert len(sender.sent) == 1 and note_of(results, "20261126_211205_12345") == "검사실: 1검사실"
+    assert len(sender.sent) == 1 and note_of(results, "20261126_211205_12345") == "1검사실"
     assert "[+ 이름]으로 검사자를 넣어 두면" in window.staff_hint.text()
     window.output_button.click()
     assert printed == ["20261126_211205_12345.jpg"] and len(shown_folders) == 1
@@ -2885,5 +2885,18 @@ def test_the_sheet_on_screen_is_printed_from_beside_it_with_the_printer_chosen_i
     window.sheet_print_button.click()
 
     assert printed == ["20261126_211205_12345.jpg"] and who.asked[0].action == "인쇄"
-    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ"
+    assert note_of(results, "20261126_211205_12345") == "KMJ"
     assert window.sheet_print_button.shortcut().toString() == "Ctrl+P"
+
+
+def test_a_sheet_from_0_14_0_with_the_labelled_line_is_rewritten_in_the_short_form_when_its_examiner_changes(qapp, results):
+    with_presets(results)
+    window = open_window(qapp, results, confirm_staff=answering(("LSJ", "2검사실")))
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window.note_edit.setPlainText("검사자: KMJ · 검사실: 2검사실\n재검")
+    assert window.staff_picker.choice() == ("KMJ", "2검사실")
+
+    window.staff_picker.examiner_buttons["LSJ"].click()
+
+    assert window.note_edit.toPlainText() == "2검사실, LSJ\n재검"

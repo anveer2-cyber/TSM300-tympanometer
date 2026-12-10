@@ -2,12 +2,16 @@
 
 The names and rooms are typed once and kept as presets beside the settings (``검사자.json``),
 so that the next time they are a click. A name goes onto the sheet as its short form (``KMJ``);
-the room chosen last is chosen again for the next result. The line looks like this:
+the room chosen last is chosen again for the next result. The line is the room and the short
+form alone, as the clinic writes them:
 
-    검사자: KMJ · 검사실: 2검사실
+    2검사실, KMJ
 
 and the rest of the memo follows it. The line is plain text in the memo, so it is printed,
-saved and sent with the memo and can be corrected by hand like any of it.
+saved and sent with the memo and can be corrected by hand like any of it. Having no labels, it
+is told from the first line of an ordinary memo by the presets: its short form is an examiner's.
+A line written by 0.14.0 (``검사자: KMJ · 검사실: 2검사실``) is still read, and written anew in
+this form when it is changed.
 """
 
 from __future__ import annotations
@@ -23,9 +27,10 @@ from . import settings as settings_file
 FILE_NAME = "검사자.json"
 EXAMINER = "검사자"
 ROOM = "검사실"
-_SEPARATOR = " · "
-_LINE = re.compile(rf"(?:{EXAMINER}:\s*(?P<short>[^·]*?))?\s*(?:·\s*)?(?:{ROOM}:\s*(?P<room>.*?))?\s*")
-_NOT_IN_A_PRESET = re.compile(r"[·:\r\n\t]+")
+_SEPARATOR = ", "
+_LABELLED = re.compile(rf"(?:{EXAMINER}:\s*(?P<short>[^·]*?))?\s*(?:·\s*)?(?:{ROOM}:\s*(?P<room>.*?))?\s*")
+"""The line as 0.14.0 wrote it."""
+_NOT_IN_A_PRESET = re.compile(r"[,·:\r\n\t]+")
 
 
 @dataclass(frozen=True)
@@ -122,7 +127,8 @@ class StaffQuestion:
 
 
 def clean(text: str) -> str:
-    """A short form or a room as it can stand in the memo's first line: one line, no ``·`` or ``:``."""
+    """A short form or a room as it can stand in the memo's first line: one line, no ``,`` (which
+    parts them there), ``·`` or ``:``."""
     return " ".join(_NOT_IN_A_PRESET.sub(" ", text).split())
 
 
@@ -131,27 +137,32 @@ def clean_name(text: str) -> str:
 
 
 def line(short: str, room: str) -> str:
-    """The memo's first line for this examiner and room; empty when neither is known."""
-    parts = []
-    if short:
-        parts.append(f"{EXAMINER}: {short}")
-    if room:
-        parts.append(f"{ROOM}: {room}")
-    return _SEPARATOR.join(parts)
+    """The memo's first line for this examiner and room: ``2검사실, KMJ``; empty when neither is known."""
+    return _SEPARATOR.join(part for part in (room, short) if part)
 
 
-def split(note: str) -> tuple[str, str, str]:
+def split(note: str, staff: Staff = Staff()) -> tuple[str, str, str]:
     """The examiner's short form and the room on the memo's first line, and the rest of the memo.
 
-    A memo whose first line is not such a line has neither; all of it is then the rest."""
+    The first line is taken for such a line when it is a short form of ``staff``'s examiners, one
+    of its rooms, or a room and a short form after it (``2검사실, KMJ``), or when it is labelled as
+    0.14.0 wrote it. Otherwise all of the memo is the rest."""
     first, _, rest = note.partition("\n")
     stripped = first.strip()
-    if not stripped.startswith((f"{EXAMINER}:", f"{ROOM}:")):
+    if stripped.startswith((f"{EXAMINER}:", f"{ROOM}:")):
+        found = _LABELLED.fullmatch(stripped)
+        if found is not None:
+            return (found["short"] or "").strip(), (found["room"] or "").strip(), rest
         return "", "", note
-    found = _LINE.fullmatch(stripped)
-    if found is None:
-        return "", "", note
-    return (found["short"] or "").strip(), (found["room"] or "").strip(), rest
+    parts = [part.strip() for part in stripped.split(",")]
+    shorts = {examiner.short for examiner in staff.examiners}
+    if len(parts) == 2 and parts[0] and parts[1] in shorts:
+        return parts[1], parts[0], rest
+    if len(parts) == 1 and parts[0] in shorts:
+        return parts[0], "", rest
+    if len(parts) == 1 and parts[0] and parts[0] in staff.rooms:
+        return "", parts[0], rest
+    return "", "", note
 
 
 def join(short: str, room: str, rest: str) -> str:
@@ -162,8 +173,8 @@ def join(short: str, room: str, rest: str) -> str:
     return f"{first}\n{rest}" if rest.strip() else first
 
 
-def examiner_of(note: str) -> str:
-    return split(note)[0]
+def examiner_of(note: str, staff: Staff = Staff()) -> str:
+    return split(note, staff)[0]
 
 
 # --- the short form a name is offered -----------------------------------------------------------

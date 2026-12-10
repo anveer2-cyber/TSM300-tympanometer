@@ -288,7 +288,8 @@ class ExaminerDialog(QDialog):
         form.addRow("이름", self.name_edit)
         form.addRow("약어", self.short_edit)
         layout.addLayout(form)
-        layout.addWidget(theme.label("약어는 결과지 메모 첫 줄에 '검사자: KMJ'처럼 인쇄됩니다.", "faint", wrap=True))
+        layout.addWidget(theme.label("약어는 결과지 메모 첫 줄에 검사실과 함께 '2검사실, KMJ'처럼 인쇄됩니다.", "faint",
+                                     wrap=True))
         self.problem = theme.label("", "hint", wrap=True)
         layout.addWidget(self.problem)
         buttons = QDialogButtonBox()
@@ -371,8 +372,8 @@ class StaffDialog(QDialog):
         short, room = self.picker.choice()
         if short:
             examiner = self.picker.staff.examiner(short)
-            who = f"{examiner.name} ({short})" if examiner else short
-            self.preview.setText(f"검사자 {who}" + (f" · 검사실 {room}" if room else " · 검사실 없음"))
+            who = f" ({examiner.name})" if examiner else ""
+            self.preview.setText(f"메모 첫 줄: {staff_file.line(short, room)}{who}")
             theme.mark(self.preview, tone="")
         else:
             self.preview.setText("검사자를 골라 주세요.")

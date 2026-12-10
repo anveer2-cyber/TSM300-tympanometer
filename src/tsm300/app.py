@@ -1958,7 +1958,7 @@ class MainWindow(QMainWindow):
         lost = (None if self._keep_unsaved_edits()
                 else (self._sheet, self._note_text(), self._tested_value(), self._remarks_text()))
         self._note_left_behind()
-        short, room, rest = staff_file.split(note)
+        short, room, rest = staff_file.split(note, self._staff)
         if not room and self._staff.room:
             note = staff_file.join(short, self._staff.room, rest)  # the room chosen last is chosen again
         tested_at = _minute(tested_at or received_at)
@@ -2104,8 +2104,8 @@ class MainWindow(QMainWindow):
         for a sheet saved with an examiner whose line is unchanged. False when called off."""
         if not self._staff.in_use or self._sheet is None:
             return True
-        short, room, rest = staff_file.split(self._note_text())
-        if short and (short, room) == staff_file.split(self._sheet_note)[:2]:
+        short, room, rest = staff_file.split(self._note_text(), self._staff)
+        if short and (short, room) == staff_file.split(self._sheet_note, self._staff)[:2]:
             return True
         if self._sending:
             return False  # the box is not to be changed under a sheet on its way; asked again when it has gone
@@ -2125,7 +2125,7 @@ class MainWindow(QMainWindow):
         short, room = answer
         if room != self._staff.room:
             self._remember_room(room)
-        self.note_edit.setPlainText(staff_file.join(short, room, staff_file.split(self._note_text())[2]))
+        self.note_edit.setPlainText(staff_file.join(short, room, staff_file.split(self._note_text(), self._staff)[2]))
         return True
 
     def _ask_staff(self, question: StaffQuestion) -> tuple[str, str] | None:
@@ -2162,13 +2162,13 @@ class MainWindow(QMainWindow):
             self._remember_room(room)
         if self._measurement is None or not self.note_edit.isEnabled():
             return  # nothing to write it in yet; the room is chosen for the next result
-        rest = staff_file.split(self.note_edit.toPlainText())[2]
+        rest = staff_file.split(self.note_edit.toPlainText(), self._staff)[2]
         self.note_edit.setPlainText(staff_file.join(short, room, rest))
         self.note_edit.moveCursor(QTextCursor.MoveOperation.End)
 
     def _note_typed(self) -> None:
         """Shows the examiner and room on the memo's first line as chosen above it."""
-        short, room, _ = staff_file.split(self.note_edit.toPlainText())
+        short, room, _ = staff_file.split(self.note_edit.toPlainText(), self._staff)
         if self._measurement is None and not short and not room:
             room = self._staff.room  # no result yet: the room the next one will have
         self.staff_picker.set_choice(short, room)
@@ -2177,7 +2177,7 @@ class MainWindow(QMainWindow):
         if not self._staff.in_use:
             text = "[+ 이름]으로 검사자를 넣어 두면 출력할 때 검사자를 확인하고, 약어를 메모 첫 줄에 넣습니다."
             tone = "plain"
-        elif has_result and not staff_file.split(self._note_text())[0]:
+        elif has_result and not staff_file.split(self._note_text(), self._staff)[0]:
             text = "검사자를 고르세요. 출력할 때 한 번 더 확인합니다."
             tone = "warn"
         else:
@@ -2188,7 +2188,7 @@ class MainWindow(QMainWindow):
     def _may_go_out(self, note: str) -> bool:
         """Whether a sheet with this memo may be sent by itself: always, until examiners have been
         put in; from then on once it says who did the test."""
-        return not self._staff.in_use or bool(staff_file.examiner_of(note))
+        return not self._staff.in_use or bool(staff_file.examiner_of(note, self._staff))
 
     def _waits_for_examiner(self) -> bool:
         """Whether the shown sheet would have gone to 상쾌한캡처 by itself, and has not only because
