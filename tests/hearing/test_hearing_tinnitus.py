@@ -374,7 +374,7 @@ def test_a_tinnitus_only_result_is_typed_in_saved_reopened_corrected_printed_fil
         assert printed == [f"{stem}.jpg"]
         (sent,) = receiver.received
         assert (sent["exam"], sent["chart"]) == ("hearing", "00512")
-        copy = results / "보관" / "2026-11" / "2026-11-27" / "00512_홍길동_1030.json"
+        copy = results / "보관" / "2026년 청력검사" / "원자료" / "261127홍길동(00512).json"
         assert json.loads(copy.read_text(encoding="utf-8"))["tinnitus"]["R"]["inhibition"]["text"] == "완전 억제"
 
         def correct(dialog):

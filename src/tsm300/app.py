@@ -13,7 +13,7 @@ from typing import Callable
 
 import serial
 from PySide6.QtCore import QDateTime, QEvent, QLockFile, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPixmap, QTextCursor
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFileDialog,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from . import __version__, links, theme
 from . import update as update_module
 from . import settings as settings_file
+from . import staff as staff_file
 from .archive import archive_directory, file_result, filed_sheet, refresh_copy
 from .clinic import Clinic
 from .console import available_ports, open_port
@@ -32,13 +33,15 @@ from .hearing import device as hearing_device
 from .hearing.editor import Edited, HearingEditor
 from .hearing.record import HearingResult, MergeError, Part, can_be_aided, describe, device_birth_date, type_of
 from .hearing.session import fingerprint
-from .listen import RETRY_AFTER, open_file, read_events
+from .listen import RETRY_AFTER, open_file, read_events, show_in_folder
 from .patient import Order, Patient, PatientSource, parse_birth_date
 from .protocol import Corrupt, Measurement, PowerOn
 from .records import EXAM_NAMES, Records, exams_of, records_from_settings, send_sheet, tested_on
 from .report import prepare, wrap_note
 from .settings import Settings
 from .shortcut import ICON, claim_taskbar_identity
+from .staff import Staff, StaffQuestion
+from .staff_picker import StaffDialog, StaffPicker
 from .store import load_result, note_in_record, save_result
 
 NO_SOURCE_NOTE = "차트번호 조회와 오늘 검사 오더 목록은 [설정]에서 환자 조회를 연결하면 쓸 수 있습니다. 지금은 직접 입력해 주세요."
@@ -48,6 +51,8 @@ REPLACE_LABEL = "직전 결과지의 환자 바꾸기..."
 EDIT_LABEL = "검사일시 · 메모 저장"
 OUTPUT_LABEL = "출력 (인쇄 + 보내기 + 보관)"
 OUTPUT_LABEL_WITHOUT_SENDING = "출력 (인쇄 + 보관)"
+OUTPUT_ACTION, PRINT_ACTION, FILE_ACTION, SEND_ACTION, SAVE_ACTION = "출력", "인쇄", "보관", "보내기", "저장"
+"""What the question about who did the test goes on to do once it is answered."""
 EDITED_AFTER_SENDING = "edited"
 ORDER_COLUMNS = ("접수", "차트번호", "이름", "나이·성별", "진료실", "검사")
 ORDERS_REFRESH_MS = 30_000
@@ -364,8 +369,13 @@ class SettingsDialog(QDialog):
         archive_row.addWidget(self.archive_edit, stretch=1)
         archive_row.addWidget(self.archive_browse_button)
         form.addRow("보관 폴더", archive_row)
-        form.addRow(_note("[출력]이나 [컴퓨터에 보관]을 누른 결과를 날짜별로 정리해 두는 폴더입니다. "
-                          "예: 보관\\2026-11\\2026-11-26\\00512_홍길동_1430.jpg (같은 이름의 .json, .bin 이 로데이터)"))
+        self.open_filed_check = QCheckBox("보관한 뒤 그 폴더를 열어 결과지를 보여 주기")
+        self.open_filed_check.setChecked(settings.open_filed)
+        form.addRow(self.open_filed_check)
+        form.addRow(_note("[출력]이나 [컴퓨터에 보관]을 누른 결과를 정리해 두는 폴더입니다.\n"
+                          "청력검사: 2026년 청력검사\\261210홍길동(00512).jpg — 청력검사기 프로그램(MDS)과 같은 모양입니다. "
+                          "로데이터(.json, .bin)는 그 안의 '원자료' 폴더에 들어갑니다.\n"
+                          "임피던스: 2026-11\\2026-11-26\\00512_홍길동_1430.jpg (같은 이름의 .json, .bin 이 로데이터)"))
         return tab
 
     def _lookup_tab(self, settings: Settings) -> QWidget:
@@ -489,6 +499,7 @@ class SettingsDialog(QDialog):
             port=self.port_combo.currentData() or "",
             results_dir=_full_path(self.folder_edit.text()),
             archive_dir=_full_path(self.archive_edit.text()),
+            open_filed=self.open_filed_check.isChecked(),
             emr_via=self.via_combo.currentData(),
             emr_dsn=self.dsn_edit.text().strip(),
             emr_server=self.server_edit.text().strip(),
@@ -953,7 +964,9 @@ class MainWindow(QMainWindow):
                  hearing_opener: Callable[[str], Callable[[], object]] = hearing_device.opener_for,
                  choose_hearing: Callable[..., tuple | None] | None = None,
                  fetch_hearing: Callable[..., object] = hearing_device.fetch,
-                 run_editor: Callable[[QDialog], object] | None = None) -> None:
+                 run_editor: Callable[[QDialog], object] | None = None,
+                 confirm_staff: Callable[[StaffQuestion], tuple[str, str] | None] | None = None,
+                 show_filed: Callable[[Path], None] | None = None) -> None:
         super().__init__()
         self._directory = _full(directory)
         self._directory_follows_settings = directory_follows_settings
@@ -1014,6 +1027,13 @@ class MainWindow(QMainWindow):
         """The patient in the form when [청력검사기에서 받기] was pressed, and whether they were new then."""
         self._unsent: list[Path] = []
         """Sheets that could not be sent to 상쾌한캡처 just now and are tried again every minute."""
+        self._staff = staff_file.load(settings_directory)
+        """The examiners and rooms typed in once, and the room chosen last (see ``staff``)."""
+        self._confirm_staff = confirm_staff or self._ask_staff
+        self._show_filed = show_filed or (lambda path: show_in_folder(path))
+        self._held: list[tuple[Path, Patient]] = []
+        """Sheets left behind without being sent to 상쾌한캡처, which takes them only once somebody
+        has said who did the test (when examiners have been put in). They go with [출력]."""
         self._no_wheel = NoWheel(self)
         self.setWindowTitle(f"TSM-300 임피던스 청력검사 v{__version__}")
         self.resize(1360, 860)
@@ -1322,10 +1342,18 @@ class MainWindow(QMainWindow):
         self.tested_edit.dateTimeChanged.connect(self._show_state)
         form.addRow(theme.label("검사일시", "field"), self.tested_edit)
         layout.addLayout(form)
+        self.staff_picker = StaffPicker(self._staff)
+        self.staff_picker.set_choice("", self._staff.room)
+        self.staff_picker.picked.connect(self._staff_picked)
+        self.staff_picker.staff_changed.connect(self._staff_edited)
+        layout.addWidget(self.staff_picker)
+        self.staff_hint = ToneLabel("tone")
+        layout.addWidget(self.staff_hint)
         layout.addWidget(theme.label("메모 (결과지에 인쇄)", "field"))
         self.note_edit = QPlainTextEdit()
         self.note_edit.setFixedHeight(76)
         self.note_edit.setPlaceholderText("결과를 받은 뒤에 쓸 수 있습니다")
+        self.note_edit.textChanged.connect(self._note_typed)
         self.note_edit.textChanged.connect(self._show_state)
         layout.addWidget(self.note_edit)
         self.note_hint = ToneLabel("tone", fixed="warn")
@@ -1662,13 +1690,17 @@ class MainWindow(QMainWindow):
         is not sent again by itself, because 상쾌한캡처 would keep both copies."""
         if self._measurement is None or self._sheet is None or self._sending or not self._edited():
             return
+        if not self._ask_who_did_it(SAVE_ACTION):
+            return
         self._save_again(self._sheet_patient, self._note_text(), tested_at=self._tested_value(),
                          send=self._settings.cap_on and not self._in_capture(), only_edits=True)
 
     def output_sheet(self) -> None:
         """Does all a finished result needs, in one go: prints the sheet, files it with its raw
         data on this PC and sends it to 상쾌한캡처. Each step also has a button of its own."""
-        if self._sheet is None or self._sending or not self._keep_unsaved_edits():
+        if self._sheet is None or self._sending or not self._ask_who_did_it(OUTPUT_ACTION):
+            return
+        if not self._keep_unsaved_edits():
             return
         sheet = self._sheet  # another result may arrive and take the screen while a question or the printer is open
         if self._sheet_patient.is_empty and not self._confirm(
@@ -1683,19 +1715,21 @@ class MainWindow(QMainWindow):
             return
         if not printed:
             return
-        self._file()
+        if self._file():
+            self._show_where_filed()
         if self._settings.capture_ready and not self._in_capture():
             self._send_when_possible()
 
     def print_sheet(self) -> None:
         """Prints the shown sheet, with whatever was being corrected on it saved first."""
-        if self._sheet is not None and self._keep_unsaved_edits():
+        if self._sheet is not None and self._ask_who_did_it(PRINT_ACTION) and self._keep_unsaved_edits():
             self._print(self._sheet)
 
     def file_sheet(self) -> None:
         """Files the shown sheet and its raw data in the archive folder, by date."""
-        if self._sheet is not None and not self._sending and self._keep_unsaved_edits():
-            self._file()
+        if (self._sheet is not None and not self._sending and self._ask_who_did_it(FILE_ACTION)
+                and self._keep_unsaved_edits() and self._file()):
+            self._show_where_filed()
 
     def _print(self, sheet: Path) -> bool:
         """Prints ``sheet`` on the printer the operator chooses. False when nothing was printed."""
@@ -1748,6 +1782,8 @@ class MainWindow(QMainWindow):
             self._problem, self._problem_is_about_edits = f"⚠ {error}", False
             self._show_state()
             return
+        self._note_left_behind()
+        self._held = [item for item in self._held if item[0] != saved.sheet]
         self._measurement, self._received_at = saved.measurement, saved.received_at
         self._sheet, self._sheet_patient, self._sheet_note = saved.sheet, saved.patient, saved.note
         self._sheet_remarks = saved.remarks
@@ -1800,8 +1836,11 @@ class MainWindow(QMainWindow):
 
     def send_to_capture(self) -> None:
         """Sends the shown sheet to 상쾌한캡처, which checks the chart number and name against the records."""
-        if not self._can_send() or not self._keep_unsaved_edits():
+        if not self._can_send() or not self._ask_who_did_it(SEND_ACTION) or not self._keep_unsaved_edits():
             return
+        self._send_shown()
+
+    def _send_shown(self) -> None:
         internal_number = self._source.internal_number(self._sheet_patient.chart_no) if self._source is not None else ""
         self._start_sending((self._sheet, self._sheet_patient, self._sheet_tested_at.date(), internal_number))
 
@@ -1818,6 +1857,8 @@ class MainWindow(QMainWindow):
             redraw, self._redraw_after_sending = self._redraw_after_sending, False
             result = outcome if error is None else {"ok": False, "code": "error", "error": str(error), "retry": True}
             self._unsent = [path for path in self._unsent if path != sheet]
+            if result.get("ok"):
+                self._held = [item for item in self._held if item[0] != sheet]
             if not result.get("ok") and result.get("retry") and self._settings.cap_on:
                 self._unsent.append(sheet)  # 상쾌한캡처's PC may be restarting: tried again in a minute
             if sheet == self._sheet:
@@ -1872,7 +1913,8 @@ class MainWindow(QMainWindow):
         """Sends the shown sheet now, or after the sheets that are still on their way: results
         that arrive faster than they can be sent wait their turn, and none is left out."""
         if not self._sending:
-            self.send_to_capture()
+            if self._can_send() and self._keep_unsaved_edits():
+                self._send_shown()
         elif self._sheet_patient.chart_no and self._sheet_patient.name and self._settings.capture_ready:
             internal_number = self._source.internal_number(self._sheet_patient.chart_no) if self._source is not None else ""
             self._outbox = [item for item in self._outbox if item[0] != self._sheet]
@@ -1908,6 +1950,10 @@ class MainWindow(QMainWindow):
         False when it could not be saved; ``by_hand`` leaves saying why to the caller (``_last_save_error``)."""
         lost = (None if self._keep_unsaved_edits()
                 else (self._sheet, self._note_text(), self._tested_value(), self._remarks_text()))
+        self._note_left_behind()
+        short, room, rest = staff_file.split(note)
+        if not room and self._staff.room:
+            note = staff_file.join(short, self._staff.room, rest)  # the room chosen last is chosen again
         tested_at = _minute(tested_at or received_at)
         try:
             sheet = save_result(measurement, self._directory, received_at, patient, note,
@@ -1932,7 +1978,7 @@ class MainWindow(QMainWindow):
         if lost is not None:
             self._lost = [item for item in self._lost if item[0] != lost[0]] + [lost]
             self._show_state()
-        if self._settings.cap_on:
+        if self._settings.cap_on and self._may_go_out(note):
             self._send_when_possible()
         return True
 
@@ -2012,7 +2058,7 @@ class MainWindow(QMainWindow):
         self._measurement = measurement
         self._saved(sheet, patient, note, tested_at, remarks)
         self._refile()
-        if send:
+        if send and self._may_go_out(note):
             self._send_when_possible()
         return True
 
@@ -2042,6 +2088,138 @@ class MainWindow(QMainWindow):
         return self._save_again(self._sheet_patient, self._note_text(), send=False, tested_at=self._tested_value(),
                                 only_edits=True)
 
+    # ----- who did the test ---------------------------------------------------------------
+
+    def _ask_who_did_it(self, action: str) -> bool:
+        """Before the shown sheet is printed, filed, sent or its memo saved by the operator: asks
+        who did the test and in which room, once examiners have been put in. The answer goes
+        into the memo's first line (in its box; saving it is up to the caller). Not asked again
+        for a sheet saved with an examiner whose line is unchanged. False when called off."""
+        if not self._staff.in_use or self._sheet is None:
+            return True
+        short, room, rest = staff_file.split(self._note_text())
+        if short and (short, room) == staff_file.split(self._sheet_note)[:2]:
+            return True
+        if self._sending:
+            return False  # the box is not to be changed under a sheet on its way; asked again when it has gone
+        asked_about = self._sheet
+        kind = self.result_chip.text() or "결과지"
+        about = f"{_who(self._sheet_patient) or '환자 정보 없음'} · {kind}"
+        answer = self._confirm_staff(StaffQuestion(short, room, action, about, self._staff))
+        self.staff_picker.set_staff(self._staff)  # names or rooms may have been put in while asking
+        if answer is None:
+            return False
+        if self._sheet != asked_about:  # another result arrived while the question was open
+            self._problem = (f"⚠ 답하는 동안 새 결과가 도착해서 앞 결과지는 {action}하지 않았습니다. "
+                             "[지난 결과 열기...]로 그 결과를 열어 다시 해 주세요.")
+            self._problem_is_about_edits = False
+            self._show_state()
+            return False
+        short, room = answer
+        if room != self._staff.room:
+            self._remember_room(room)
+        self.note_edit.setPlainText(staff_file.join(short, room, staff_file.split(self._note_text())[2]))
+        return True
+
+    def _ask_staff(self, question: StaffQuestion) -> tuple[str, str] | None:
+        dialog = StaffDialog(self, question, self._save_staff)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.answer()
+
+    def _save_staff(self, staff: Staff) -> None:
+        """Writes down the examiners and rooms. Raises OSError when they cannot be written; they are
+        then still in use until the program is closed."""
+        self._staff = staff
+        self._show_status()
+        self._show_capture()
+        self._show_state()
+        staff_file.save(staff, self._settings_directory)
+
+    def _staff_edited(self, staff: Staff) -> None:
+        try:
+            self._save_staff(staff)
+        except OSError as error:
+            QMessageBox.warning(self, "검사자", f"검사자 목록을 저장하지 못했습니다.\n\n{error}")
+
+    def _remember_room(self, room: str) -> None:
+        """Keeps the room chosen, to choose it again for the next result."""
+        try:
+            self._save_staff(self._staff.choosing_room(room))
+        except OSError:
+            pass  # it only saves a choice for the next result; this one has its room either way
+
+    def _staff_picked(self, short: str, room: str, room_changed: bool) -> None:
+        """A name or a room clicked above the memo: written into the memo's first line at once."""
+        if room_changed:
+            self._remember_room(room)
+        if self._measurement is None or not self.note_edit.isEnabled():
+            return  # nothing to write it in yet; the room is chosen for the next result
+        rest = staff_file.split(self.note_edit.toPlainText())[2]
+        self.note_edit.setPlainText(staff_file.join(short, room, rest))
+        self.note_edit.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _note_typed(self) -> None:
+        """Shows the examiner and room on the memo's first line as chosen above it."""
+        short, room, _ = staff_file.split(self.note_edit.toPlainText())
+        if self._measurement is None and not short and not room:
+            room = self._staff.room  # no result yet: the room the next one will have
+        self.staff_picker.set_choice(short, room)
+
+    def _show_staff_hint(self, has_result: bool) -> None:
+        if not self._staff.in_use:
+            text = "[+ 이름]으로 검사자를 넣어 두면 출력할 때 검사자를 확인하고, 약어를 메모 첫 줄에 넣습니다."
+            tone = "plain"
+        elif has_result and not staff_file.split(self._note_text())[0]:
+            text = "검사자를 고르세요. 출력할 때 한 번 더 확인합니다."
+            tone = "warn"
+        else:
+            text, tone = "", "plain"
+        self.staff_hint.setText(text)
+        theme.mark(self.staff_hint, tone=tone)
+
+    def _may_go_out(self, note: str) -> bool:
+        """Whether a sheet with this memo may be sent by itself: always, until examiners have been
+        put in; from then on once it says who did the test."""
+        return not self._staff.in_use or bool(staff_file.examiner_of(note))
+
+    def _waits_for_examiner(self) -> bool:
+        """Whether the shown sheet would have gone to 상쾌한캡처 by itself, and has not only because
+        nobody has yet said who did the test."""
+        patient = self._sheet_patient
+        return (self._sheet is not None and self._staff.in_use and self._settings.cap_on
+                and self._settings.capture_ready and self._sent is None and bool(patient.chart_no and patient.name)
+                and self._going != self._sheet and all(item[0] != self._sheet for item in self._outbox))
+
+    def _note_left_behind(self) -> None:
+        """Notes the shown sheet, before another takes its place, if it is still waiting to be sent."""
+        if self._waits_for_examiner():
+            self._held = [item for item in self._held if item[0] != self._sheet] + [(self._sheet, self._sheet_patient)]
+
+    def _held_back(self) -> list[tuple[Path, Patient]]:
+        """The sheets not sent because nobody said who did the test, the one on screen included."""
+        held = [item for item in self._held if item[0] != self._sheet and item[0].exists()]
+        if self._waits_for_examiner():
+            held.append((self._sheet, self._sheet_patient))
+        return held
+
+    def _held_text(self) -> str:
+        held = [item for item in self._held_back() if item[0] != self._sheet]
+        if not held:
+            return ""
+        return (f"⚠ 검사자를 확인하지 않아 상쾌한캡처로 보내지 않은 앞 결과지가 {len(held)}장 있습니다: "
+                + ", ".join(_who(patient) for _, patient in held)
+                + ". [지난 결과 열기...]로 열어 [출력]해 주세요.")
+
+    def _show_where_filed(self) -> None:
+        """Opens the folder the result has just been filed in, with its sheet picked out."""
+        if not self._settings.open_filed or not self._filed:
+            return
+        try:
+            self._show_filed(filed_sheet(self._filed))
+        except OSError:
+            pass  # the sheet is filed; only the window showing it did not open
+
     def _may_close(self) -> bool:
         """Saves what was being corrected, and asks before anything would be lost with the window:
         corrections that cannot be saved, and sheets that have not finished going to 상쾌한캡처."""
@@ -2058,6 +2236,11 @@ class MainWindow(QMainWindow):
         if self._receiving and not self._confirm(
                 "청력검사기에서 검사를 받는 중입니다.\n지금 닫으면 받던 검사는 결과지로 만들지 않습니다. "
                 "기기의 검사는 그대로 있으니 다음에 다시 받으면 됩니다.\n\n지금 닫을까요?"):
+            return False
+        held = len(self._held_back())
+        if held and not self._confirm(
+                f"검사자를 확인하지 않아 상쾌한캡처로 보내지 않은 결과지가 {held}장 있습니다.\n"
+                "나중에 [지난 결과 열기...]로 열어 [출력]하면 보냅니다.\n\n지금 닫을까요?"):
             return False
         unsent = len(self._outbox) + (1 if self._sending else 0) + len(self._unsent)
         if unsent and not self._confirm(
@@ -2126,6 +2309,8 @@ class MainWindow(QMainWindow):
         self.output_button.setEnabled(has_result and not self._sending)
         self.output_button.setText(OUTPUT_LABEL if self._settings.capture_ready else OUTPUT_LABEL_WITHOUT_SENDING)
         self.note_edit.setEnabled(has_result and not self._sending)
+        self.staff_picker.set_examiners_enabled(has_result and not self._sending)
+        self._show_staff_hint(has_result)
         self.remarks_edit.setEnabled(has_result and not self._sending)
         self.tested_edit.setEnabled(has_result and not self._sending)
         hearing = isinstance(self._measurement, HearingResult)
@@ -2162,7 +2347,7 @@ class MainWindow(QMainWindow):
             text = (f"✔ 직전 결과는 {_who(saved_for)} 환자로 저장되어 있습니다. "
                     f"다음 검사는 {_who(patient)} 환자로 저장됩니다.")
         self.state_label.setText(text)
-        problems = "\n".join(part for part in (self._problem, self._lost_text()) if part)
+        problems = "\n".join(part for part in (self._problem, self._lost_text(), self._held_text()) if part)
         self.problem_label.setText(problems)
         self.problem_label.setVisible(bool(problems))
         self._show_result()
@@ -2234,6 +2419,8 @@ class MainWindow(QMainWindow):
             lookup = ("ok", f"환자 조회: {via or '연결됨'}")
         if not self._settings.capture_ready:
             capture = ("plain", "상쾌한캡처: 쓰지 않음")
+        elif self._settings.cap_on and self._staff.in_use:
+            capture = ("ok", "상쾌한캡처: 검사자를 확인하면 바로 보냄")
         elif self._settings.cap_on:
             capture = ("ok", "상쾌한캡처: 저장하면 바로 보냄")
         else:
@@ -2253,6 +2440,8 @@ class MainWindow(QMainWindow):
                 pass
             elif not (self._sheet_patient.chart_no and self._sheet_patient.name):
                 text = "상쾌한캡처로 보내려면 차트번호와 이름이 모두 필요합니다."
+            elif self._waits_for_examiner():
+                text = "검사자를 확인하고 [출력]하면 상쾌한캡처로 보냅니다."
         elif sent.get("ok") and sent.get("expected_chartId"):
             text = (f"⚠ 상쾌한캡처에 저장했지만 확인이 필요합니다: 조회한 환자의 내부번호는 {sent['expected_chartId']} 인데 "
                     f"상쾌한캡처는 {sent.get('chartId')} 환자로 저장했습니다. 상쾌한캡처에서 맞는 환자인지 봐 주세요.")

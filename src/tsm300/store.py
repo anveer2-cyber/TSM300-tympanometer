@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,9 @@ from .protocol import EarResult, Measurement, ProtocolError, parse_message, tymp
 from .report import render
 
 _SUFFIXES = (".bin", ".json", ".jpg")
+RAW_FOLDER = "원자료"
+HEARING_YEAR_FOLDER = re.compile(r"\d{4}년 청력검사")
+"""The folder of a year's hearing tests in the archive (see ``archive``), named as the audiometer's own program names it."""
 _IN_ORDER_OF_RISK = (".jpg", ".json", ".bin")
 _UNFINISHED = "~"
 _REPLACE_TRIES = 5
@@ -166,13 +170,14 @@ def put_in_place(unfinished: dict[str, Path], final: dict[str, Path], renamed_fr
 
 def load_result(path: Path) -> SavedResult:
     """Reads a saved result back from any of its three files. Raises ValueError when it cannot be read."""
-    sheet = path.with_suffix(".jpg")
+    files = files_of(path)
+    sheet = files[".jpg"]
     try:
-        record = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        record = json.loads(files[".json"].read_text(encoding="utf-8"))
         if exam_of(record) == HEARING:
-            measurement = hearing_record.from_saved(path.with_suffix(".bin").read_bytes(), record)
+            measurement = hearing_record.from_saved(files[".bin"].read_bytes(), record)
         elif exam_of(record) == EXAM_KIND:
-            measurement = parse_message(path.with_suffix(".bin").read_bytes())
+            measurement = parse_message(files[".bin"].read_bytes())
         else:
             raise ValueError(f"이 프로그램이 열 수 없는 종류의 검사 결과입니다 ({exam_of(record)})")
         received_at = datetime.fromisoformat(record["received_at"])
@@ -220,8 +225,32 @@ def exam_of(record: dict) -> str:
 
 def delete_result(sheet: Path) -> None:
     """Removes the files written by ``save_result`` for the result whose sheet is ``sheet``."""
-    for suffix in _SUFFIXES:
-        _remove(sheet.with_suffix(suffix))
+    for path in files_of(sheet).values():
+        _remove(path)
+
+
+def copy_files(where: Path) -> dict[str, Path]:
+    """The sheet, record and raw data of a copy filed at ``where`` (its path without a suffix).
+
+    A hearing test filed in a year's folder keeps its record and raw data in that folder's
+    ``원자료`` folder, so that the year's folder holds the sheets alone, as the audiometer's own
+    program leaves it. Other results keep all three side by side."""
+    if HEARING_YEAR_FOLDER.fullmatch(where.parent.name):
+        raw = where.parent / RAW_FOLDER / where.name
+        return {".jpg": Path(f"{where}.jpg"), ".json": Path(f"{raw}.json"), ".bin": Path(f"{raw}.bin")}
+    return {suffix: Path(f"{where}{suffix}") for suffix in (".jpg", ".json", ".bin")}
+
+
+def files_of(path: Path) -> dict[str, Path]:
+    """The sheet, record and raw data of the result one of whose files is ``path``."""
+    where = path.with_suffix("")
+    if path.parent.name == RAW_FOLDER and HEARING_YEAR_FOLDER.fullmatch(path.parent.parent.name):
+        where = path.parent.parent / where.name
+    beside = {suffix: where.with_name(where.name + suffix) for suffix in (".jpg", ".json", ".bin")}
+    if beside[".json"].exists():
+        return beside
+    filed = copy_files(where)
+    return filed if filed[".json"].exists() else beside
 
 
 def free_stem(directory: Path, stem: str, ignoring: str | None = None) -> str:

@@ -10,7 +10,7 @@ from tsm300 import archive
 from tsm300.archive import archive_directory, file_result, filed_sheet
 from tsm300.patient import Patient
 from tsm300.protocol import parse_message
-from tsm300.store import load_result, save_result
+from tsm300.store import load_result, note_in_record, save_result
 
 BOTH = parse_message((Path(__file__).parent / "data" / "both_ears.bin").read_bytes())
 ARRIVED = datetime(2026, 11, 26, 21, 12, 5)
@@ -168,3 +168,68 @@ def test_a_copy_that_cannot_be_made_leaves_the_earlier_copy_as_it_was(results, m
         file_result(sheet, root, HONG, TESTED, where)
 
     assert {name: (root / name).read_bytes() for name in names(root)} == before
+
+
+# ----- hearing tests, filed as the audiometer's own program files them --------------------------------
+
+def hearing_result():
+    from tsm300.hearing import protocol as p
+    from tsm300.hearing.record import HearingResult, Part
+    from tsm300.hearing.samples import tonal
+    return HearingResult((Part(p.parse_packet(tonal({"Ac R": ({500: 30, 1000: 40}, {})}))),))
+
+
+def test_a_hearing_test_goes_in_its_years_folder_under_date_name_and_chart_number(results):
+    sheet = save_result(hearing_result(), results, ARRIVED, HONG, "메모", tested_at=TESTED)
+    root = archive_directory(results)
+
+    where = file_result(sheet, root, HONG, TESTED)
+
+    assert place(root, where) == "2026년 청력검사/261125홍길동(00512)"
+    assert names(root) == ["2026년 청력검사/261125홍길동(00512).jpg",            # the sheets alone, as MDS leaves them
+                           "2026년 청력검사/원자료/261125홍길동(00512).bin",
+                           "2026년 청력검사/원자료/261125홍길동(00512).json"]
+    copy = load_result(filed_sheet(where))                                      # read back from its sheet
+    assert (copy.patient, copy.note, copy.filed, copy.sheet) == (HONG, "메모", where, filed_sheet(where))
+    assert load_result(root / "2026년 청력검사" / "원자료" / "261125홍길동(00512).json").sheet == filed_sheet(where)
+
+
+def test_a_hearing_copy_moves_with_its_patient_and_a_second_one_that_day_is_kept_beside_it(results):
+    root = archive_directory(results)
+    sheet = save_result(hearing_result(), results, ARRIVED, HONG, tested_at=TESTED)
+    where = file_result(sheet, root, HONG, TESTED)
+    other = save_result(hearing_result(), results, ARRIVED.replace(second=9), HONG, tested_at=TESTED)
+    second = file_result(other, root, HONG, TESTED)
+    assert place(root, second) == "2026년 청력검사/261125홍길동(00512)_2"
+
+    kim = Patient("12345", "김하나")
+    moved = file_result(sheet, root, kim, TESTED, where)
+
+    assert place(root, moved) == "2026년 청력검사/261125김하나(12345)"
+    assert not filed_sheet(where).exists() and not (root / "2026년 청력검사" / "원자료" / "261125홍길동(00512).json").exists()
+    assert filed_sheet(second).exists()
+    assert file_result(sheet, root, kim, TESTED, moved) == moved               # filed again: in its own place
+
+
+def test_a_hearing_copy_filed_by_date_before_moves_to_its_years_folder_when_brought_up_to_date(results):
+    root = archive_directory(results)
+    sheet = save_result(hearing_result(), results, ARRIVED, HONG, tested_at=TESTED)
+    old = root / "2026-11" / "2026-11-25" / "00512_홍길동_1430"                  # where 0.13 filed it
+    old.parent.mkdir(parents=True)
+    for suffix in (".jpg", ".json", ".bin"):
+        (old.parent / f"{old.name}{suffix}").write_bytes(sheet.with_suffix(suffix).read_bytes())
+    note_in_record(sheet, filed=str(old))
+
+    archive.refresh_copy(sheet)
+
+    assert names(root) == ["2026년 청력검사/261125홍길동(00512).jpg", "2026년 청력검사/원자료/261125홍길동(00512).bin",
+                           "2026년 청력검사/원자료/261125홍길동(00512).json"]
+
+
+def test_a_hearing_copy_without_a_chart_number_or_patient_is_still_filed(results):
+    root = archive_directory(results)
+    nameless = save_result(hearing_result(), results, ARRIVED, Patient(), tested_at=TESTED)
+    assert place(root, file_result(nameless, root, Patient(), TESTED)) == "2026년 청력검사/261125환자정보없음"
+    walk_in = Patient("", "홍 길동")
+    sheet = save_result(hearing_result(), results, ARRIVED.replace(second=9), walk_in, tested_at=TESTED)
+    assert place(root, file_result(sheet, root, walk_in, TESTED)) == "2026년 청력검사/261125홍길동"

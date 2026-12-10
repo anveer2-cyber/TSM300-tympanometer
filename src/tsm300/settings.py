@@ -49,6 +49,8 @@ class Settings:
     """Where results are kept; empty for the usual folder (see ``results_directory``)."""
     archive_dir: str = ""
     """Where finished results are filed by date; empty for a folder inside the results folder."""
+    open_filed: bool = True
+    """Whether the folder a result has just been filed in is opened, with its sheet picked out."""
     hearing_on: bool = False
     """Whether the window offers to fetch results from an MRS Resonance audiometer."""
     hearing_link: str = "usb"

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -174,3 +177,42 @@ def open_file(path: Path) -> None:
         os.startfile(path)
     else:
         webbrowser.open(path.resolve().as_uri())
+
+
+def show_in_folder(path: Path) -> None:
+    """Opens the folder holding ``path`` with it picked out. On Windows a window already showing
+    that folder is used again rather than a new one opened each time; the window is opened on a
+    thread of its own, since Explorer may take a moment to answer."""
+    path = Path(os.path.abspath(path))
+    if sys.platform == "win32":
+        threading.Thread(target=_select_in_explorer, args=(path,), daemon=True).start()
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(path)])
+    else:
+        open_file(path.parent)
+
+
+def _select_in_explorer(path: Path) -> None:
+    try:
+        import ctypes
+
+        shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+        shell32.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_ulong]
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        ole32.CoInitialize(None)
+        item = shell32.ILCreateFromPathW(str(path))
+        if not item:
+            raise OSError(f"찾을 수 없는 파일: {path}")
+        try:
+            if shell32.SHOpenFolderAndSelectItems(item, 0, None, 0) != 0:
+                raise OSError("탐색기가 폴더를 열지 못했습니다")
+        finally:
+            shell32.ILFree(item)
+            ole32.CoUninitialize()
+    except Exception:  # an older Windows, or a shell that would not: Explorer is asked directly
+        try:
+            subprocess.Popen(f'explorer /select,"{path}"')
+        except OSError:
+            pass

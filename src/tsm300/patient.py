@@ -40,6 +40,13 @@ class Patient:
         parts = (_UNSAFE_IN_FILE_NAME.sub("", self.chart_no), _UNSAFE_IN_FILE_NAME.sub("", self.name))
         return "_".join(part for part in parts if part) or "환자정보없음"
 
+    def sheet_file_name(self) -> str:
+        """Name and chart number as the audiometer's own program (MDS) names its sheets: 홍길동(00512)."""
+        name, chart_no = _UNSAFE_IN_FILE_NAME.sub("", self.name), _UNSAFE_IN_FILE_NAME.sub("", self.chart_no)
+        if chart_no:
+            return f"{name}({chart_no})"
+        return name or "환자정보없음"
+
     def to_dict(self) -> dict:
         return {
             "chart_no": self.chart_no,

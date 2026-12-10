@@ -218,6 +218,16 @@ QPushButton[kind="hearing"]:disabled {{ background: {c['raised']}; color: {c['fa
 QPushButton[kind="ghost"] {{ background: transparent; border: 1px solid {c['border']}; color: {c['muted']}; }}
 QPushButton[kind="ghost"]:hover {{ background: {c['hover']}; color: {c['text']}; }}
 QPushButton[kind="ghost"]:disabled {{ color: {c['faint']}; border-color: {c['surface']}; }}
+QPushButton[kind="pick"] {{ background: transparent; border: 1px solid {c['border']}; color: {c['text']};
+    border-radius: 12px; }}
+QPushButton[kind="pick"]:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
+QPushButton[kind="pick"]:checked {{ background: {c['accent']}; color: {c['on_accent']}; border-color: {c['accent']};
+    font-weight: 700; }}
+QPushButton[kind="pick"]:disabled {{ color: {c['faint']}; border-color: {c['surface']}; }}
+QPushButton[kind="pick"]:checked:disabled {{ background: {c['pressed']}; color: {c['muted']}; }}
+QPushButton[kind="add"] {{ background: transparent; border: 1px dashed {c['faint']}; color: {c['muted']};
+    border-radius: 12px; }}
+QPushButton[kind="add"]:hover {{ background: {c['hover']}; color: {c['text']}; border-color: {c['accent']}; }}
 QPushButton[size="big"] {{ padding: 11px 16px; font-size: 15px; }}
 QPushButton[size="small"] {{ padding: 3px 9px; font-size: 12px; min-height: 14px; }}
 

@@ -2686,3 +2686,188 @@ def test_opening_a_copy_on_a_backup_drive_leaves_it_there(qapp, results, tmp_pat
 
     assert sorted(path.name for path in backup.iterdir()) == sorted(filed.name + suffix for suffix in (".bin", ".jpg", ".json"))
     assert window._sheet.parent == results
+
+
+# ----- who did the test, and in which room -------------------------------------------------------------
+
+from tsm300 import staff as staff_file  # noqa: E402
+from tsm300.staff import Staff  # noqa: E402
+
+PRESETS = Staff().with_examiner("김민지", "KMJ").with_examiner("이수진", "LSJ").with_room("1검사실").with_room("2검사실")
+
+
+def with_presets(results, presets=PRESETS):
+    staff_file.save(presets, results.parent / "settings")
+
+
+def answering(*answers):
+    """Answers the question of who did the test, noting each question asked."""
+    asked, waiting = [], list(answers)
+
+    def answer(question):
+        asked.append(question)
+        return waiting.pop(0)
+
+    answer.asked = asked
+    return answer
+
+
+def test_with_examiners_put_in_output_asks_who_did_it_and_prints_their_short_form_first_in_the_memo(
+        qapp, results, monkeypatch, shown_folders):
+    with_presets(results)
+    who = answering(("KMJ", "2검사실"))
+    window = open_window(qapp, results, confirm_staff=who)
+    printed = printing(window, monkeypatch)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window.note_edit.setPlainText("왼쪽 귀 재검")
+
+    window.output_button.click()
+
+    (question,) = who.asked
+    assert (question.short, question.room, question.action) == ("", "", "출력")
+    assert question.about == "김하나 (12345) · 임피던스 결과지" and question.staff == PRESETS
+    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ · 검사실: 2검사실\n왼쪽 귀 재검"
+    assert printed == ["20261126_211205_12345.jpg"]
+    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"].startswith("검사자: KMJ")
+    assert shown_folders == [results / f"{FILED_KIM}.jpg"]              # the folder it was filed in, opened
+    assert window.staff_picker.choice() == ("KMJ", "2검사실")
+    assert staff_file.load(results.parent / "settings").room == "2검사실"  # chosen again for the next result
+
+    window.output_button.click()                                          # saved with its examiner: not asked again
+    assert len(who.asked) == 1 and printed == ["20261126_211205_12345.jpg"] * 2
+
+
+def test_output_is_called_off_with_the_question_about_who_did_it(qapp, results, monkeypatch, shown_folders):
+    with_presets(results)
+    window = open_window(qapp, results, confirm_staff=answering(None))
+    printed = printing(window, monkeypatch)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+
+    window.output_button.click()
+
+    assert printed == [] and filed(results) == [] and shown_folders == []
+    assert note_of(results, "20261126_211205_12345") == ""
+
+
+def test_a_name_clicked_above_the_memo_goes_into_it_and_is_confirmed_once_before_saving(qapp, results, monkeypatch):
+    with_presets(results)
+    who = answering(("LSJ", "1검사실"))
+    window = open_window(qapp, results, confirm_staff=who)
+    printed = printing(window, monkeypatch)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    assert not window.staff_picker.examiner_buttons["KMJ"].isChecked()
+    assert "검사자를 고르세요" in window.staff_hint.text()
+
+    window.staff_picker.examiner_buttons["KMJ"].click()
+    window.staff_picker.room_buttons["1검사실"].click()
+
+    assert window.note_edit.toPlainText() == "검사자: KMJ · 검사실: 1검사실"
+    assert window.staff_hint.text() == "" and note_of(results, "20261126_211205_12345") == ""
+    window.note_button.click()                                           # [검사일시 · 메모 저장] asks too
+    (question,) = who.asked
+    assert (question.short, question.room, question.action) == ("KMJ", "1검사실", "저장")
+    assert note_of(results, "20261126_211205_12345") == "검사자: LSJ · 검사실: 1검사실"  # as answered
+    assert window.staff_picker.examiner_buttons["LSJ"].isChecked()
+    window.print_button.click()
+    assert len(who.asked) == 1 and printed == ["20261126_211205_12345.jpg"]
+
+    window.note_edit.setPlainText("검사자: KMJ")                         # typed by hand: the buttons follow
+    assert window.staff_picker.choice() == ("KMJ", "")
+
+
+def test_the_room_chosen_once_is_chosen_for_the_next_results_also_after_a_restart(qapp, results):
+    with_presets(results)
+    window = open_window(qapp, results)
+    window.staff_picker.room_buttons["2검사실"].click()                   # before any result: for the next one
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    assert note_of(results, "20261126_211205_12345") == "검사실: 2검사실"
+    assert window.staff_picker.choice() == ("", "2검사실")
+    window.close()
+
+    again = open_window(qapp, results)
+    assert again.staff_picker.choice() == ("", "2검사실")
+    again.set_patient(LEE)
+    again.handle_event(LEFT_ONLY)
+    assert note_of(results, "20261126_211205_67890") == "검사실: 2검사실"
+
+
+def test_with_sending_on_a_sheet_goes_to_capture_only_once_somebody_said_who_did_the_test(qapp, results, monkeypatch):
+    with_presets(results)
+    sender = FakeSender()
+    window = open_window(qapp, results, settings=SENDING, send=sender, confirm_staff=answering(("KMJ", "")))
+    printing(window, monkeypatch)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+
+    assert sender.sent == []
+    assert window.capture_label.text() == "검사자를 확인하고 [출력]하면 상쾌한캡처로 보냅니다."
+    window.output_button.click()
+
+    assert sender.sent == [("20261126_211205_12345.jpg", KIM, date(2026, 11, 26))]
+    assert note_of(results, "20261126_211205_12345") == "검사자: KMJ"
+
+
+def test_a_sheet_left_unsent_for_want_of_an_examiner_is_pointed_out_and_asked_about_on_closing(qapp, results):
+    with_presets(results)
+    sender = FakeSender()
+    asked = []
+    window = open_window(qapp, results, settings=SENDING, send=sender,
+                         confirm=lambda question: asked.append(question) or False)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+    window.set_patient(LEE)
+
+    window.handle_event(LEFT_ONLY)
+
+    assert sender.sent == []
+    assert "보내지 않은 앞 결과지가 1장 있습니다: 김하나 (12345)" in window.problem_label.text()
+    window.close()
+    assert "상쾌한캡처로 보내지 않은 결과지가 2장" in asked[0] and window.isVisible()
+
+    window.open_result(results / "20261126_211205_12345.json")
+    assert "보내지 않은 앞 결과지가 1장 있습니다: 이두리 (67890)" in window.problem_label.text()
+
+
+def test_without_examiners_nothing_is_asked_and_sheets_go_as_before(qapp, results, monkeypatch, shown_folders):
+    with_presets(results, Staff().with_room("1검사실").choosing_room("1검사실"))
+    sender = FakeSender()
+    window = open_window(qapp, results, settings=SENDING, send=sender)
+    printed = printing(window, monkeypatch)
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+
+    assert len(sender.sent) == 1 and note_of(results, "20261126_211205_12345") == "검사실: 1검사실"
+    assert "[+ 이름]으로 검사자를 넣어 두면" in window.staff_hint.text()
+    window.output_button.click()
+    assert printed == ["20261126_211205_12345.jpg"] and len(shown_folders) == 1
+
+
+def test_the_folder_is_not_opened_after_filing_when_that_is_turned_off(qapp, results, shown_folders):
+    window = open_window(qapp, results, settings=Settings(open_filed=False))
+    window.set_patient(KIM)
+    window.handle_event(BOTH)
+
+    window.file_button.click()
+
+    assert filed(results) and shown_folders == []
+
+
+def test_names_and_rooms_put_in_above_the_memo_are_kept_for_next_time(qapp, results):
+    window = open_window(qapp, results)
+    picker = window.staff_picker
+    assert picker.examiner_buttons == {} and picker.room_buttons == {}
+
+    picker._ask_examiner = lambda name, short: ("김민지", "KMJ")
+    picker.add_examiner_button.click()
+    picker._ask_room = lambda room: "청력실"
+    picker.add_room_button.click()
+
+    assert list(picker.examiner_buttons) == ["KMJ"] and picker.room_buttons["청력실"].isChecked()
+    assert staff_file.load(results.parent / "settings") == Staff().with_examiner("김민지", "KMJ").with_room(
+        "청력실").choosing_room("청력실")
+    picker.remove_examiner("KMJ")
+    assert staff_file.load(results.parent / "settings").examiners == ()

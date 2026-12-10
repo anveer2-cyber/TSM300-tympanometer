@@ -499,17 +499,19 @@ def test_the_sheet_goes_to_capture_as_a_hearing_test(qapp, results):
         receiver.close()
 
 
-def test_a_hearing_result_is_filed_like_a_tympanogram(qapp, results):
+def test_a_hearing_result_is_filed_as_the_audiometers_own_program_files_its_sheets(qapp, results, shown_folders):
     window = open_window(qapp, results)
     window.set_patient(KIM)
     window.hearing_button.click()
 
     window.file_button.click()
 
-    folder = results / "보관" / "2026-11" / "2026-11-27"
-    assert sorted(path.name for path in folder.iterdir()) == [
-        "12345_김하나_1030.bin", "12345_김하나_1030.jpg", "12345_김하나_1030.json"]
-    assert json.loads((folder / "12345_김하나_1030.json").read_text(encoding="utf-8"))["exam"] == "hearing"
+    folder = results / "보관" / "2026년 청력검사"
+    assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()) == [
+        "261127김하나(12345).jpg", "원자료/261127김하나(12345).bin", "원자료/261127김하나(12345).json"]
+    assert json.loads((folder / "원자료" / "261127김하나(12345).json").read_text(encoding="utf-8"))["exam"] == "hearing"
+    assert shown_folders == [folder / "261127김하나(12345).jpg"]   # the folder opened, the sheet picked out
+    assert load_result(folder / "261127김하나(12345).jpg").patient == KIM
 
 
 # ----- settings and today's orders -------------------------------------------------------------------

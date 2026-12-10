@@ -322,7 +322,7 @@ def test_the_filed_copy_follows_corrected_values(qapp, results):
 
     window.values_button.click()
 
-    copy = results / "보관" / "2026-11" / "2026-11-27" / "12345_김하나_1030.json"
+    copy = results / "보관" / "2026년 청력검사" / "원자료" / "261127김하나(12345).json"
     assert len(json.loads(copy.read_text(encoding="utf-8"))["corrections"]) == 6
 
 
