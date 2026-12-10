@@ -10,7 +10,8 @@ clinic measures before and after the hearing aid: two soundfield tests, the seco
 the aid in, which used to need two sheets.
 
 The tests of one patient may come one reading at a time (a test, then [받기], the next test, then
-[받기] again), and each reading can be added to the sheet on the screen (``adding``). The device
+[받기] again). Each reading makes a sheet of its own, as the clinic wants; when the operator
+ticks it, a reading is added to the sheet on the screen instead (``adding``). The device
 keeps what it measured on its screen until it is switched off, so a later test may bring the
 curves of an earlier one again: a curve the same as one already on the sheet is put on it once.
 A curve measured again with other values is refused, or put in place of the earlier one when the

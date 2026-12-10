@@ -624,12 +624,11 @@ def _note(text: str) -> QLabel:
 
 
 class AddTo(NamedTuple):
-    """The hearing sheet on the screen, which the tests received next may be added to."""
+    """The hearing sheet on the screen, which the tests received next may be added to when the
+    operator ticks it. Each reading makes a sheet of its own unless they do."""
     result: HearingResult
     about: str
     """Whose sheet it is and when it was tested, as one line."""
-    chosen: bool
-    """Added to unless the operator says otherwise: the same patient's sheet, of the same day."""
 
 
 class HearingChoice(NamedTuple):
@@ -648,9 +647,10 @@ class HearingReceiveDialog(QDialog):
 
     Only tests not saved before are listed, unless the operator asks for all of them. The
     newest device patient's new tests are chosen to start with. The chosen tests become one
-    sheet; a test with soundfield curves may be marked as done with hearing aids. When a hearing
-    sheet is on the screen (``add_to``), the chosen tests may instead be added to it: the clinic
-    reads the device after each test, and the tests of one visit go on one sheet.
+    sheet; a test with soundfield curves may be marked as done with hearing aids. Each reading
+    makes a sheet of its own, as the clinic wants (soundfield without the aids, then with them:
+    two sheets). When a hearing sheet is on the screen (``add_to``), the operator may tick it to
+    add the chosen tests to it instead; it is never ticked to start with.
     """
 
     TEST, AIDED, ORDER = range(3)
@@ -673,11 +673,9 @@ class HearingReceiveDialog(QDialog):
         layout = QVBoxLayout(self)
 
         self.add_check = QCheckBox()
-        self.add_check.setStyleSheet("font-size: 16px; font-weight: 700;")
         self.add_check.setVisible(add_to is not None)
         if add_to is not None:
-            self.add_check.setText(f"화면의 결과지에 더하기 — {add_to.about}")
-            self.add_check.setChecked(add_to.chosen)
+            self.add_check.setText(f"새 결과지 대신 화면의 결과지에 더하기 — {add_to.about}")
         layout.addWidget(self.add_check)
 
         self.patient_check = QCheckBox()
@@ -722,9 +720,9 @@ class HearingReceiveDialog(QDialog):
         layout.addWidget(self.all_check)
         layout.addWidget(_note(
             "이 환자의 검사에 체크하세요. 체크한 검사가 결과지 한 장이 됩니다 (순음 + 어음 + 고주파).\n"
-            "보청기를 끼고 한 음장검사는 [보청기 착용]에 체크하면 같은 결과지에 '음장 보청기'로 들어갑니다.\n"
-            "검사를 하나 할 때마다 받으면 [화면의 결과지에 더하기]로 한 장에 모읍니다. 장비가 앞 검사의 곡선을 다시 "
-            "보내면 한 번만 넣습니다.\n"
+            "보청기를 끼고 한 음장검사는 [보청기 착용]에 체크하면 '음장 보청기'로 들어갑니다.\n"
+            "받을 때마다 결과지가 한 장씩 따로 만들어집니다. 화면의 결과지에 모으고 싶을 때만 위의 [화면의 결과지에 더하기]에 "
+            "체크하세요.\n"
             f"검사일시는 받은 시각({received_at:%Y-%m-%d %H:%M})으로 적습니다. 다르면 만든 뒤 [화면의 결과지 고치기]에서 고칩니다."))
         self.problem_label = ToneLabel("tone", fixed="bad", hide_empty=False)
         layout.addWidget(self.problem_label)
@@ -827,7 +825,7 @@ class HearingReceiveDialog(QDialog):
         self.problem_label.setText("")
         if adds:
             self.patient_note.setText("체크한 검사를 화면의 결과지에 더해 같은 결과지로 저장합니다. 환자 정보는 그 결과지의 것을 "
-                                      "씁니다. 다른 결과지로 만들려면 위의 체크를 끄세요.")
+                                      "씁니다. 따로 결과지를 만들려면 위의 체크를 끄세요.")
             theme.mark(self.patient_note, tone="plain")
             return
         self._show_patient_note()
@@ -2641,7 +2639,7 @@ class MainWindow(QMainWindow):
         self._hearing_log = fetched.log
         logged = f"\n주고받은 기록: {fetched.log.name}" if fetched.log else ""
         next_is_new = self._patient_is_new
-        self._hearing_add_to = self._sheet_to_add_to(patient, received_at)
+        self._hearing_add_to = self._sheet_to_add_to()
         try:
             choice = self._choose_hearing(fetched, seen, patient, patient_is_new, received_at)
         finally:
@@ -2678,16 +2676,14 @@ class MainWindow(QMainWindow):
         self._hearing_text += logged
         self._show_hearing()
 
-    def _sheet_to_add_to(self, patient: Patient, received_at: datetime) -> AddTo | None:
-        """The hearing sheet on the screen, when the tests just received may be added to it: it is
-        added to unless the operator says otherwise when it is the same patient's, of the same day."""
+    def _sheet_to_add_to(self) -> AddTo | None:
+        """The hearing sheet on the screen, when the tests just received may be added to it. They
+        are only if the operator ticks it: each reading makes a sheet of its own otherwise."""
         shown = self._measurement
         if not isinstance(shown, HearingResult) or shown.manual or self._sheet is None or self._sending:
             return None
-        sheet_patient, tested_at = self._sheet_patient, self._sheet_tested_at or self._received_at
-        same = (not patient.is_empty and (patient.chart_no, patient.name) == (sheet_patient.chart_no, sheet_patient.name)
-                and tested_at.date() == received_at.date())
-        return AddTo(shown, f"{_who(sheet_patient) or '환자 정보 없음'} · {tested_at:%Y-%m-%d %H:%M} 결과지", same)
+        tested_at = self._sheet_tested_at or self._received_at
+        return AddTo(shown, f"{_who(self._sheet_patient) or '환자 정보 없음'} · {tested_at:%Y-%m-%d %H:%M} 결과지")
 
     def _add_received(self, choice: HearingChoice, add_to: AddTo | None, download, seen: set[str], seen_tests,
                       received_at: datetime, logged: str) -> None:

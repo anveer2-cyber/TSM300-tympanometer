@@ -245,7 +245,7 @@ def test_tests_saved_before_can_be_shown_and_made_into_a_sheet_again(qapp, resul
     window.set_patient(KIM)
     window.hearing_button.click()
 
-    window.operator.choose, window.operator.show_all, window.operator.add = PRACTICE, True, False
+    window.operator.choose, window.operator.show_all = PRACTICE, True
     window.set_patient(KIM)
     window.hearing_button.click()
 
@@ -277,7 +277,7 @@ def test_the_same_soundfield_twice_is_refused_until_the_second_is_marked_as_aide
     assert isinstance(dialog.choice()[0], HearingResult)
 
 
-# ----- one test at a time, onto one sheet ------------------------------------------------------------
+# ----- one test at a time: a sheet each, or onto one when ticked ---------------------------------------
 
 AC_R = ({500: 30, 1000: 35, 2000: 40, 4000: 50}, None)
 UNAIDED_R, UNAIDED_L = ({500: 55, 1000: 60, 2000: 60}, None), ({500: 50, 1000: 55, 2000: 65}, None)
@@ -296,9 +296,44 @@ class Screen:
         self.audiometer.memory.add_without_patient([tonal(curves, serial=DEMO_SERIAL)])
 
 
-def test_soundfield_read_after_each_test_goes_onto_the_sheet_on_the_screen(qapp, results):
+def test_soundfield_without_the_aids_and_then_with_them_makes_two_sheets(qapp, results):
     screen = Screen()
     window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window.set_patient(KIM)
+
+    screen.shows({"Ac R": AC_R, "Spkr R": UNAIDED_R})               # both aids out
+    window.hearing_button.click()
+    assert window.operator.dialogs[0].add_check.isHidden()            # nothing on the screen yet to add to
+    assert saved(results) == [f"{STEM}_12345.bin", f"{STEM}_12345.jpg", f"{STEM}_12345.json"]
+
+    screen.shows({"Ac R": AC_R, "Spkr R": AIDED_R})                  # both aids in, on SPKR again
+    window.operator.aided, window.operator.patient = {(0, 0)}, True  # marked, and the patient confirmed as before
+    window.hearing_button.click()
+    dialog = window.operator.dialogs[1]
+    assert not dialog.add_check.isHidden() and not dialog.add_check.isChecked()      # never ticked to start with
+    assert dialog.add_check.text() == "새 결과지 대신 화면의 결과지에 더하기 — 김하나 (12345) · 2026-11-27 10:30 결과지"
+    assert not dialog.patient_check.isHidden() and dialog.ok_button.text() == "결과지 만들기"
+
+    screen.shows({"Ac R": AC_R, "Spkr R": UNAIDED_R, "SpkrA R": AIDED_R})        # with the aids on SPKR-A instead
+    window.operator.aided = set()
+    window.hearing_button.click()
+
+    assert [name for name in saved(results) if name.endswith(".json")] == [
+        f"{STEM}_12345.json", f"{STEM}_12345_2.json", f"{STEM}_12345_3.json"]   # a sheet each
+    def levels(stem):
+        record = record_of(results, stem)
+        return {(curve["kind"], curve["ear"]): curve["points"][0]["level_db_hl"] for curve in record["tone"]["curves"]}
+    assert levels(f"{STEM}_12345") == {("Ac", "R"): 30, ("Spkr", "R"): 55}
+    assert levels(f"{STEM}_12345_2") == {("Ac", "R"): 30, ("SpkrA", "R"): 35}
+    assert record_of(results, f"{STEM}_12345_2")["tests"][0]["aided"] is True
+    assert levels(f"{STEM}_12345_3") == {("Ac", "R"): 30, ("Spkr", "R"): 55, ("SpkrA", "R"): 35}
+    assert record_of(results, f"{STEM}_12345_2")["patient"]["chart_no"] == "12345"
+    assert "결과지를 만들었습니다" in window.hearing_label.text()
+
+
+def test_readings_go_onto_the_sheet_on_the_screen_when_ticked(qapp, results):
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator(add=True))
     window.set_patient(KIM)
 
     screen.shows({"Ac R": AC_R, "Spkr R": UNAIDED_R})               # without the aid, right
@@ -310,7 +345,6 @@ def test_soundfield_read_after_each_test_goes_onto_the_sheet_on_the_screen(qapp,
     window.hearing_button.click()
     dialog = window.operator.dialogs[1]
     assert not dialog.add_check.isHidden() and dialog.add_check.isChecked()
-    assert dialog.add_check.text() == "화면의 결과지에 더하기 — 김하나 (12345) · 2026-11-27 10:30 결과지"
     assert dialog.patient_check.isHidden() and dialog.ok_button.text() == "결과지에 더하기"
     assert "결과지에 이미 있는 것과 같은 곡선 2개는 한 번만" in window.hearing_label.text()
 
@@ -352,7 +386,7 @@ def test_another_patients_sheet_is_not_added_to_unless_ticked(qapp, results):
 
 def test_a_value_measured_again_is_put_in_place_of_the_one_on_the_sheet_when_the_operator_says_so(qapp, results):
     screen = Screen()
-    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator(add=True))
     window.set_patient(KIM)
     screen.shows({"Ac R": AC_R})
     window.hearing_button.click()
@@ -378,7 +412,7 @@ def test_a_value_measured_again_is_put_in_place_of_the_one_on_the_sheet_when_the
 
 def test_what_was_typed_in_the_boxes_is_kept_when_tests_are_added(qapp, results):
     screen = Screen()
-    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator())
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator(add=True))
     window.set_patient(KIM)
     screen.shows({"Spkr R": UNAIDED_R})
     window.hearing_button.click()
