@@ -2047,7 +2047,9 @@ def test_a_patient_question_answered_after_another_result_took_the_screen_change
 # ----- output: print, file on this PC and send, together or one at a time ---------------------------
 
 READY = Settings(cap_url="192.0.2.1", cap_key="key")            # 상쾌한캡처 set up, automatic sending off
-FILED_KIM = "보관/2026-11/2026-11-26/12345_김하나_2112"
+FILED_KIM = "보관/2026년 임피던스검사/261126김하나(12345)"                # the sheet, as the hearing sheets are filed
+FILED_KIM_RAW = "보관/2026년 임피던스검사/원자료/261126김하나(12345)"     # its raw data
+FILED_KIM_FILES = [f"{FILED_KIM}.jpg", f"{FILED_KIM_RAW}.bin", f"{FILED_KIM_RAW}.json"]
 
 
 def printing(window, monkeypatch, chosen=True):
@@ -2084,14 +2086,14 @@ def test_output_prints_the_sheet_files_it_with_its_raw_data_and_sends_it(qapp, r
     window.output_button.click()
 
     assert printed == ["20261126_211205_12345.jpg"]
-    assert filed(results) == [f"{FILED_KIM}.bin", f"{FILED_KIM}.jpg", f"{FILED_KIM}.json"]
+    assert filed(results) == FILED_KIM_FILES
     assert sender.sent == [("20261126_211205_12345.jpg", KIM, date(2026, 11, 26))]
     assert window.filing_label.text() == f"✔ 컴퓨터에 보관했습니다: {results / (FILED_KIM + '.jpg')}"
     assert window.capture_label.text().startswith("✔ 상쾌한캡처에 저장했습니다")
-    copy = json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))
+    copy = json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))
     assert copy["note"] == "출력 전에 쓴 메모" and [entry["ok"] for entry in copy["capture"]] == [True]
     assert (results / f"{FILED_KIM}.jpg").read_bytes() == (results / "20261126_211205_12345.jpg").read_bytes()
-    assert (results / f"{FILED_KIM}.bin").read_bytes() == BOTH.raw
+    assert (results / f"{FILED_KIM_RAW}.bin").read_bytes() == BOTH.raw
 
 
 def test_output_does_nothing_more_when_the_printing_is_called_off(qapp, results, monkeypatch):
@@ -2135,7 +2137,7 @@ def test_output_of_a_sheet_without_a_patient_is_asked_about_and_never_sent(qapp,
 
     window.output_button.click()
     assert printed == ["20261126_211205.jpg"] and sender.sent == []
-    assert filed(results)[1] == "보관/2026-11/2026-11-26/환자정보없음_2112.jpg"
+    assert filed(results)[0] == "보관/2026년 임피던스검사/261126환자정보없음.jpg"
 
 
 def test_output_does_not_send_again_a_sheet_that_is_already_in_capture(qapp, results, monkeypatch):
@@ -2150,7 +2152,7 @@ def test_output_does_not_send_again_a_sheet_that_is_already_in_capture(qapp, res
 
     assert len(printed) == 2 and len(sender.sent) == 1
     assert window.capture_label.text().startswith("⚠ 보낸 뒤에 결과지를 고쳤습니다")
-    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"] == "보낸 뒤에 고침"
+    assert json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))["note"] == "보낸 뒤에 고침"
 
 
 def test_each_part_of_output_has_a_button_of_its_own(qapp, results, monkeypatch):
@@ -2180,15 +2182,15 @@ def test_a_filed_copy_follows_what_is_corrected_afterwards(qapp, results, monkey
 
     window.note_edit.setPlainText("보관한 뒤에 쓴 메모")
     window.note_button.click()
-    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"] == "보관한 뒤에 쓴 메모"
+    assert json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))["note"] == "보관한 뒤에 쓴 메모"
     assert (results / f"{FILED_KIM}.jpg").read_bytes() == (results / "20261126_211205_12345.jpg").read_bytes()
 
     window.set_patient(LEE)
     window.save_button.click()                                       # the result was another patient's after all
 
-    moved = "보관/2026-11/2026-11-26/67890_이두리_2112"
-    assert filed(results) == [f"{moved}.bin", f"{moved}.jpg", f"{moved}.json"]
-    assert window.filing_label.text().endswith("67890_이두리_2112.jpg")
+    moved, raw = "보관/2026년 임피던스검사/261126이두리(67890)", "보관/2026년 임피던스검사/원자료/261126이두리(67890)"
+    assert filed(results) == [f"{moved}.jpg", f"{raw}.bin", f"{raw}.json"]
+    assert window.filing_label.text().endswith("261126이두리(67890).jpg")
 
 
 def test_opening_a_filed_copy_opens_the_result_it_was_made_from(qapp, results):
@@ -2198,12 +2200,12 @@ def test_opening_a_filed_copy_opens_the_result_it_was_made_from(qapp, results):
     first.file_button.click()
 
     window = open_window(qapp, results)
-    window.open_result(results / f"{FILED_KIM}.json")
+    window.open_result(results / f"{FILED_KIM_RAW}.json")
     window.note_edit.setPlainText("보관본을 열어 쓴 메모")
     window.note_button.click()
 
     assert note_of(results, "20261126_211205_12345") == "보관본을 열어 쓴 메모"
-    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"] == "보관본을 열어 쓴 메모"
+    assert json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))["note"] == "보관본을 열어 쓴 메모"
     assert saved(results) == ["20261126_211205_12345.bin", "20261126_211205_12345.jpg", "20261126_211205_12345.json", "보관"]
     assert len(filed(results)) == 3
 
@@ -2219,7 +2221,7 @@ def test_a_filed_copy_whose_result_has_gone_brings_the_result_back(qapp, results
 
     window = open_window(qapp, results)
     for _ in range(2):                                               # opening it twice does not make a second copy
-        window.open_result(results / f"{FILED_KIM}.json")
+        window.open_result(results / f"{FILED_KIM_RAW}.json")
 
     assert saved(results) == ["20261126_211205_12345.bin", "20261126_211205_12345.jpg", "20261126_211205_12345.json", "보관"]
     assert len(filed(results)) == 3
@@ -2329,7 +2331,7 @@ def test_a_filed_copy_finds_its_result_after_the_results_folder_was_moved(qapp, 
     before.rename(after)
 
     window = open_window(qapp, after)
-    window.open_result(after / f"{FILED_KIM}.json")
+    window.open_result(after / f"{FILED_KIM_RAW}.json")
 
     assert saved(after) == ["20261126_211205_12345.bin", "20261126_211205_12345.jpg", "20261126_211205_12345.json", "보관"]
     assert window.state_label.text() == "✔ 김하나 (12345) 환자 결과로 저장했습니다."
@@ -2396,7 +2398,7 @@ def test_the_copy_of_a_sheet_that_left_the_screen_while_on_its_way_learns_that_i
     work, done = on_their_way.pop(0)
     done(work(), None)
 
-    copy = json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))
+    copy = json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))
     assert [entry["ok"] for entry in copy["capture"]] == [True]
 
 
@@ -2438,7 +2440,7 @@ def test_a_copy_that_was_made_is_not_made_twice_when_noting_it_in_the_record_fai
     window.file_button.click()
     window.file_button.click()
 
-    assert filed(results) == [f"{FILED_KIM}.bin", f"{FILED_KIM}.jpg", f"{FILED_KIM}.json"]
+    assert filed(results) == FILED_KIM_FILES
     assert window.filing_label.text().startswith("✔ 컴퓨터에 보관했습니다")
 
 
@@ -2495,7 +2497,7 @@ def test_remarks_are_saved_with_a_tympanogram_filed_and_reopened_but_never_print
     assert not window.note_button.isEnabled()
 
     window.file_button.click()
-    copy = results / "보관" / "2026-11" / "2026-11-26" / "12345_김하나_2112.json"
+    copy = results / f"{FILED_KIM_RAW}.json"
     assert json.loads(copy.read_text(encoding="utf-8"))["remarks"] == "아이가 울어서 두 번 검사함"
 
     other = open_window(qapp, results)
@@ -2673,18 +2675,22 @@ def test_opening_a_copy_on_a_backup_drive_leaves_it_there(qapp, results, tmp_pat
     window.set_patient(KIM)
     window.handle_event(BOTH)
     window.file_button.click()
+    from tsm300.store import copy_files
+
     filed = Path(window._filed)
-    backup = tmp_path / "USB" / filed.parent.name
-    backup.mkdir(parents=True)
-    for suffix in (".jpg", ".json", ".bin"):
-        shutil.copyfile(filed.with_suffix(suffix), backup / (filed.name + suffix))
+    backup = tmp_path / "USB" / filed.parent.name / filed.name        # the year's folder, copied whole
+    on_backup = copy_files(backup)
+    for suffix, path in copy_files(filed).items():
+        on_backup[suffix].parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, on_backup[suffix])
     for path in results.glob("*"):
         if path.is_file():
             path.unlink()                         # a new PC: the results folder has none of it
 
-    window.open_result(backup / (filed.name + ".json"))
+    window.open_result(on_backup[".json"])
 
-    assert sorted(path.name for path in backup.iterdir()) == sorted(filed.name + suffix for suffix in (".bin", ".jpg", ".json"))
+    assert all(path.exists() for path in on_backup.values())
+    assert len([path for path in backup.parent.rglob("*") if path.is_file()]) == 3
     assert window._sheet.parent == results
 
 
@@ -2729,7 +2735,7 @@ def test_with_examiners_put_in_output_asks_who_did_it_and_prints_their_short_for
     assert question.about == "김하나 (12345) · 임피던스 결과지" and question.staff == PRESETS
     assert note_of(results, "20261126_211205_12345") == "2검사실, KMJ\n왼쪽 귀 재검"
     assert printed == ["20261126_211205_12345.jpg"]
-    assert json.loads((results / f"{FILED_KIM}.json").read_text(encoding="utf-8"))["note"].startswith("2검사실, KMJ")
+    assert json.loads((results / f"{FILED_KIM_RAW}.json").read_text(encoding="utf-8"))["note"].startswith("2검사실, KMJ")
     assert shown_folders == [results / f"{FILED_KIM}.jpg"]              # the folder it was filed in, opened
     assert window.staff_picker.choice() == ("KMJ", "2검사실")
     assert staff_file.load(results.parent / "settings").room == "2검사실"  # chosen again for the next result

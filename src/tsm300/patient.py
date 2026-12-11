@@ -34,14 +34,9 @@ class Patient:
         """The chart number in a form that is safe inside a file name. Names are kept out of file names."""
         return _UNSAFE_IN_FILE_NAME.sub("", self.chart_no)
 
-    def filing_name(self) -> str:
-        """Chart number and name as the start of a file name in the tidy archive, where a
-        person looks a patient up by name. (The files saved on arrival carry no names.)"""
-        parts = (_UNSAFE_IN_FILE_NAME.sub("", self.chart_no), _UNSAFE_IN_FILE_NAME.sub("", self.name))
-        return "_".join(part for part in parts if part) or "환자정보없음"
-
     def sheet_file_name(self) -> str:
-        """Name and chart number as the audiometer's own program (MDS) names its sheets: 홍길동(00512)."""
+        """Name and chart number as the audiometer's own program (MDS) names its sheets: 홍길동(00512).
+        Tympanograms are filed under the same names. (The files saved on arrival carry no names.)"""
         name, chart_no = _UNSAFE_IN_FILE_NAME.sub("", self.name), _UNSAFE_IN_FILE_NAME.sub("", self.chart_no)
         if chart_no:
             return f"{name}({chart_no})"

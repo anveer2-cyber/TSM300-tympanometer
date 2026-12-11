@@ -377,9 +377,9 @@ class SettingsDialog(QDialog):
         self.open_filed_check.setChecked(settings.open_filed)
         form.addRow(self.open_filed_check)
         form.addRow(_note("[출력]이나 [컴퓨터에 보관]을 누른 결과를 정리해 두는 폴더입니다.\n"
-                          "청력검사: 2026년 청력검사\\261210홍길동(00512).jpg — 청력검사기 프로그램(MDS)과 같은 모양입니다. "
-                          "로데이터(.json, .bin)는 그 안의 '원자료' 폴더에 들어갑니다.\n"
-                          "임피던스: 2026-11\\2026-11-26\\00512_홍길동_1430.jpg (같은 이름의 .json, .bin 이 로데이터)"))
+                          "청력검사: 2026년 청력검사\\261210홍길동(00512).jpg — 청력검사기 프로그램(MDS)과 같은 모양입니다.\n"
+                          "임피던스: 2026년 임피던스검사\\261210홍길동(00512).jpg — 청력검사와 같은 모양입니다.\n"
+                          "로데이터(.json, .bin)는 각 연도 폴더 안의 '원자료' 폴더에 들어갑니다."))
         return tab
 
     def _lookup_tab(self, settings: Settings) -> QWidget:
@@ -1211,7 +1211,7 @@ class MainWindow(QMainWindow):
         folder_button.setToolTip("받은 결과가 모두 자동으로 저장되는 폴더입니다.")
         folder_button.clicked.connect(self._open_folder)
         filed_button = theme.button("보관 폴더", "ghost")
-        filed_button.setToolTip("[출력]이나 [컴퓨터에 보관]을 누른 결과가 날짜별로 정리되는 폴더입니다.")
+        filed_button.setToolTip("[출력]이나 [컴퓨터에 보관]을 누른 결과가 연도 · 검사별로 정리되는 폴더입니다.")
         filed_button.clicked.connect(self._open_archive)
         for button in (earlier_button, folder_button, filed_button):
             row.addWidget(button)
@@ -1460,7 +1460,7 @@ class MainWindow(QMainWindow):
         box, layout = theme.card(spacing=8, margins=(14, 12, 14, 14))
         layout.addLayout(theme.heading("내보내기", "04"))
         self.output_button = theme.button(OUTPUT_LABEL, "primary", "big")
-        self.output_button.setToolTip("결과지를 인쇄하고, 상쾌한캡처로 보내고, 결과지와 로데이터를 날짜별 보관 폴더에 정리해 둡니다.")
+        self.output_button.setToolTip("결과지를 인쇄하고, 상쾌한캡처로 보내고, 결과지와 로데이터를 보관 폴더에 정리해 둡니다.")
         self.output_button.clicked.connect(self.output_sheet)
         layout.addWidget(self.output_button)
         self.print_button = theme.button("인쇄...")
@@ -1470,7 +1470,7 @@ class MainWindow(QMainWindow):
         self.send_button.setToolTip("결과지만 상쾌한캡처로 보냅니다.")
         self.send_button.clicked.connect(self.send_to_capture)
         self.file_button = theme.button("컴퓨터에 보관")
-        self.file_button.setToolTip("결과지(JPG)와 로데이터(JSON, BIN)만 날짜별 보관 폴더에 정리해 둡니다.")
+        self.file_button.setToolTip("결과지(JPG)와 로데이터(JSON, BIN)만 보관 폴더에 정리해 둡니다.")
         self.file_button.clicked.connect(self.file_sheet)
         row = QHBoxLayout()
         row.setSpacing(6)

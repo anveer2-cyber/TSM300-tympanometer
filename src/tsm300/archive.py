@@ -12,11 +12,15 @@ sheets beside the earlier ones. The raw data goes in the year's ``원자료`` fo
     보관/2026년 청력검사/원자료/261210홍길동(00512).json  the values and curves
     보관/2026년 청력검사/원자료/261210홍길동(00512).bin   what the device sent
 
-A tympanogram goes in a folder a month and a folder a day:
+A tympanogram is filed the same way, in a year's folder of its own:
 
-    보관/2026-11/2026-11-26/00512_홍길동_1430.jpg    the sheet
-    보관/2026-11/2026-11-26/00512_홍길동_1430.json   the values and curves
-    보관/2026-11/2026-11-26/00512_홍길동_1430.bin    what the device sent
+    보관/2026년 임피던스검사/261210홍길동(00512).jpg
+    보관/2026년 임피던스검사/원자료/261210홍길동(00512).json
+    보관/2026년 임피던스검사/원자료/261210홍길동(00512).bin
+
+Earlier versions filed a tympanogram, and until 0.13 a hearing test, in a folder a month and a
+folder a day (``보관/2026-11/2026-11-26/00512_홍길동_1430.*``). Such a copy moves to its year's
+folder when its result is filed again or brought up to date.
 """
 
 from __future__ import annotations
@@ -28,7 +32,9 @@ from datetime import datetime
 from pathlib import Path
 
 from .patient import Patient
-from .store import HEARING, HEARING_YEAR_FOLDER, RAW_FOLDER, copy_files, exam_of, put_in_place
+from .store import (
+    HEARING, HEARING_FOLDER, RAW_FOLDER, TYMP_FOLDER, YEAR_FOLDER, copy_files, exam_of, note_in_record, put_in_place,
+)
 
 FOLDER = "보관"
 _UNFINISHED = "~"
@@ -50,10 +56,8 @@ def file_result(sheet: Path, root: Path, patient: Patient, tested_at: datetime, 
     """
     record = json.loads(sheet.with_suffix(".json").read_text(encoding="utf-8"))
     root = Path(os.path.abspath(root))
-    if exam_of(record) == HEARING:
-        folder, name = root / f"{tested_at:%Y}년 청력검사", f"{tested_at:%y%m%d}{patient.sheet_file_name()}"
-    else:
-        folder, name = root / f"{tested_at:%Y-%m}" / f"{tested_at:%Y-%m-%d}", f"{patient.filing_name()}_{tested_at:%H%M}"
+    kind = HEARING_FOLDER if exam_of(record) == HEARING else TYMP_FOLDER
+    folder, name = root / f"{tested_at:%Y}년 {kind}", f"{tested_at:%y%m%d}{patient.sheet_file_name()}"
     before = Path(earlier) if earlier else None
     name = _free_name(folder, name, before, sheet.name)
     where = str(folder / name)
@@ -81,7 +85,8 @@ def file_result(sheet: Path, root: Path, patient: Patient, tested_at: datetime, 
 
 def refresh_copy(sheet: Path) -> None:
     """Brings the tidy copy of a result up to date with the result, going by what its record
-    says of where the copy is. Does nothing for a result that has no copy. Raises OSError or
+    says of where the copy is, and tells the record when the copy has moved (filed by date by
+    an earlier version, say). Does nothing for a result that has no copy. Raises OSError or
     ValueError when the copy cannot be brought up to date."""
     record = json.loads(sheet.with_suffix(".json").read_text(encoding="utf-8"))
     filed = str(record.get("filed") or "")
@@ -90,7 +95,9 @@ def refresh_copy(sheet: Path) -> None:
     tested_at = datetime.fromisoformat(str(record.get("tested_at") or record["received_at"]))
     saved = record.get("patient")
     patient = Patient.from_dict(saved if isinstance(saved, dict) else {})
-    file_result(sheet, _root_of(Path(filed)), patient, tested_at, filed)
+    where = file_result(sheet, _root_of(Path(filed)), patient, tested_at, filed)
+    if where != filed:
+        note_in_record(sheet, filed=where)
 
 
 def filed_sheet(where: str) -> Path:
@@ -100,12 +107,12 @@ def filed_sheet(where: str) -> Path:
 
 def _root_of(where: Path) -> Path:
     """The archive folder a copy was filed under at ``where``."""
-    return where.parent.parent if HEARING_YEAR_FOLDER.fullmatch(where.parent.name) else where.parent.parent.parent
+    return where.parent.parent if YEAR_FOLDER.fullmatch(where.parent.name) else where.parent.parent.parent
 
 
 def _folders_of(where: Path) -> tuple[Path, ...]:
     """The folders made for a copy filed at ``where``, innermost first; the archive folder itself is not one."""
-    if HEARING_YEAR_FOLDER.fullmatch(where.parent.name):
+    if YEAR_FOLDER.fullmatch(where.parent.name):
         return where.parent / RAW_FOLDER, where.parent
     return where.parent, where.parent.parent
 

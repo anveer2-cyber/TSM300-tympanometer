@@ -21,8 +21,10 @@ from .report import render
 
 _SUFFIXES = (".bin", ".json", ".jpg")
 RAW_FOLDER = "원자료"
-HEARING_YEAR_FOLDER = re.compile(r"\d{4}년 청력검사")
-"""The folder of a year's hearing tests in the archive (see ``archive``), named as the audiometer's own program names it."""
+HEARING_FOLDER, TYMP_FOLDER = "청력검사", "임피던스검사"
+YEAR_FOLDER = re.compile(rf"\d{{4}}년 (?:{HEARING_FOLDER}|{TYMP_FOLDER})")
+"""The folder of a year's tests of one kind in the archive (see ``archive``): ``2026년 청력검사``,
+named as the audiometer's own program names it, and ``2026년 임피던스검사`` beside it."""
 _IN_ORDER_OF_RISK = (".jpg", ".json", ".bin")
 _UNFINISHED = "~"
 _REPLACE_TRIES = 5
@@ -232,10 +234,10 @@ def delete_result(sheet: Path) -> None:
 def copy_files(where: Path) -> dict[str, Path]:
     """The sheet, record and raw data of a copy filed at ``where`` (its path without a suffix).
 
-    A hearing test filed in a year's folder keeps its record and raw data in that folder's
-    ``원자료`` folder, so that the year's folder holds the sheets alone, as the audiometer's own
-    program leaves it. Other results keep all three side by side."""
-    if HEARING_YEAR_FOLDER.fullmatch(where.parent.name):
+    A result filed in a year's folder keeps its record and raw data in that folder's ``원자료``
+    folder, so that the year's folder holds the sheets alone, as the audiometer's own program
+    leaves it. A copy filed by date, as earlier versions filed it, keeps all three side by side."""
+    if YEAR_FOLDER.fullmatch(where.parent.name):
         raw = where.parent / RAW_FOLDER / where.name
         return {".jpg": Path(f"{where}.jpg"), ".json": Path(f"{raw}.json"), ".bin": Path(f"{raw}.bin")}
     return {suffix: Path(f"{where}{suffix}") for suffix in (".jpg", ".json", ".bin")}
@@ -244,7 +246,7 @@ def copy_files(where: Path) -> dict[str, Path]:
 def files_of(path: Path) -> dict[str, Path]:
     """The sheet, record and raw data of the result one of whose files is ``path``."""
     where = path.with_suffix("")
-    if path.parent.name == RAW_FOLDER and HEARING_YEAR_FOLDER.fullmatch(path.parent.parent.name):
+    if path.parent.name == RAW_FOLDER and YEAR_FOLDER.fullmatch(path.parent.parent.name):
         where = path.parent.parent / where.name
     beside = {suffix: where.with_name(where.name + suffix) for suffix in (".jpg", ".json", ".bin")}
     if beside[".json"].exists():
