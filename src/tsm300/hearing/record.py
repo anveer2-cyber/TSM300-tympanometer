@@ -315,6 +315,7 @@ class HearingResult:
                 raise MergeError(f"{part.test.packet.name} 검사는 결과지로 만들 수 없습니다.")
             if part.aided and not can_be_aided(part.test):
                 raise MergeError("보청기 착용은 음장이 있는 검사에만 표시할 수 있습니다.")
+            measured = set()
             for curve in part.test.curves:
                 if (kind, curve.kind, curve.ear) in part.replaced:
                     continue
@@ -323,13 +324,20 @@ class HearingResult:
                     continue
                 shown = _shown_kind(curve.kind, part.aided)
                 _place(places[kind], (shown, curve.ear), Placed(shown, curve.ear, curve, index), kind)
+                measured.add((curve.kind, curve.ear))
             if kind == SPEECH:
                 for entry in part.test.srt:
-                    if (SRT, entry.kind, entry.ear) in part.replaced or any(
-                            (held.device_kind, held.ear, held.level) == (entry.kind, entry.ear, entry.level)
-                            for held in srt.values()):
+                    if (SRT, entry.kind, entry.ear) in part.replaced:
                         continue
                     shown = _shown_kind(entry.kind, part.aided)
+                    # The device sends an SRT again with every later test, so one that is on the sheet
+                    # already is that one sent again. Unless it belongs in another row (soundfield with
+                    # the aid in) and this test measured that ear's speech curve anew: then the SRT was
+                    # measured with it and happens to be the same number as without the aid.
+                    again = [held for held in srt.values()
+                             if (held.device_kind, held.ear, held.level) == (entry.kind, entry.ear, entry.level)]
+                    if again and (any(held.kind == shown for held in again) or (entry.kind, entry.ear) not in measured):
+                        continue
                     held = srt.get((shown, entry.ear))
                     if held is not None:
                         what = f"어음 {KIND_NAMES.get(shown, shown)} {EAR_NAMES[entry.ear]} SRT"

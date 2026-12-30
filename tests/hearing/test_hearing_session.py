@@ -104,6 +104,25 @@ def test_a_test_sent_unasked_is_not_lost():
     assert len({fingerprint(t) for t in result.tests}) == 5 and result.repeats == 1
 
 
+def test_two_patients_of_the_device_with_the_very_same_values_are_two_tests():
+    """Found reviewing the whole program (2026-12-30): the second patient's test was taken for
+    the first one's sent again and dropped, and that patient was not listed at all."""
+    same = {"Ac R": ({500: 10, 1000: 10, 2000: 10, 4000: 10}, {}), "Ac L": ({500: 10, 1000: 10, 2000: 10, 4000: 10}, {})}
+    memory = Memory(serial=DEMO_SERIAL)
+    memory.add(1, "견본", "가", "02/01/1960", "M", [tonal(same, serial=DEMO_SERIAL)])
+    memory.add(2, "견본", "나", "03/02/1970", "F", [tonal(same, serial=DEMO_SERIAL)])
+    memory.add(1, "견본", "가", "02/01/1960", "M", [tonal(same, serial=DEMO_SERIAL)])     # the first one's, sent again
+    counted = []
+    session, _, _ = session_with(memory=memory)
+    session.identify()
+
+    result = session.download(progress=counted.append)
+
+    assert [(group.patient.number, len(group.tests)) for group in result.groups] == [("1", 1), ("2", 1)]
+    assert result.repeats == 1 and counted == [1, 2]
+    assert len({fingerprint(test) for test in result.tests}) == 1                          # the same values all the same
+
+
 def test_empty_memory():
     session, _, _ = session_with(memory=Memory())
     session.identify()

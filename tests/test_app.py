@@ -1562,6 +1562,53 @@ def test_settings_dialog_does_not_close_on_a_folder_that_cannot_be_written(qapp,
     assert dialog.tabs.currentIndex() == 1
 
 
+def test_settings_dialog_does_not_close_on_an_address_that_cannot_be_read(qapp):
+    dialog = SettingsDialog(None, Settings(), run_now, ports=lambda: [])
+    _OPENED.append(dialog)
+    dialog.server_edit.setText("192.168.0.10:5O50")
+    dialog.accept()                                   # not used for looking patients up: not this dialog's worry
+    assert dialog.result() == SettingsDialog.DialogCode.Accepted
+
+    dialog = SettingsDialog(None, Settings(emr_via="server"), run_now, ports=lambda: [])
+    _OPENED.append(dialog)
+    dialog.server_edit.setText("192.168.0.10:5O50")
+    dialog.accept()
+    assert dialog.result() != SettingsDialog.DialogCode.Accepted and dialog.tabs.currentIndex() == 2
+    assert dialog.problem_label.text().startswith("⚠ 예진이 서버 주소를 읽을 수 없습니다 (192.168.0.10:5O50)")
+
+    dialog.server_edit.setText("192.168.0.10 : 5050")
+    dialog.cap_url_edit.setText("192.168.0.20:99999")
+    dialog.accept()
+    assert dialog.result() != SettingsDialog.DialogCode.Accepted and dialog.tabs.currentIndex() == 3
+    assert dialog.problem_label.text().startswith("⚠ 상쾌한캡처 주소를 읽을 수 없습니다 (192.168.0.20:99999)")
+
+    dialog.cap_url_edit.setText("192.168.0.20")
+    dialog.accept()
+    assert dialog.result() == SettingsDialog.DialogCode.Accepted
+
+
+def test_the_window_opens_on_settings_whose_addresses_cannot_be_read_and_says_so(qapp, results):
+    """Found reviewing the whole program (2026-12-30): a letter O typed for a 0 in a port stopped
+    the program from starting until the settings file was mended by hand."""
+    from tsm300.records import send_sheet
+    wrong = Settings(emr_via="server", emr_server="192.168.0.10:5O50", emr_token=TOKEN,
+                     cap_url="192.168.0.20:5O90", cap_key=KEY, cap_on=True)
+    window = open_window(qapp, results, settings=wrong, send=send_sheet)
+
+    window.refresh_orders()
+    assert window.orders_note.text().startswith("오더 목록을 가져오지 못했습니다: 예진이 서버 주소를 읽을 수 없습니다")
+    assert window.status_parts["lookup"][1].text() == "환자 조회: 예진이 서버 안 됨"
+
+    window.set_patient(KIM)
+    window.handle_event(BOTH)                         # saved all the same, and the sheet is not sent round and round
+    assert len(saved(results)) == 3 and window._sheet_patient == KIM
+    assert window.capture_label.text().startswith("⚠ 상쾌한캡처에 보내지 못했습니다: 상쾌한캡처 주소를 읽을 수 없습니다")
+    assert "다시 보냅니다" not in window.capture_label.text() and window._unsent == []
+
+    window.apply_settings(wrong)                      # saving them again is no trouble either
+    assert window.orders_box.isVisible()
+
+
 def test_results_go_to_the_folder_in_the_settings_unless_one_was_named_on_starting(qapp, tmp_path):
     chosen = tmp_path / "설정에서 고른 폴더"
     assert results_folder(None, Settings(results_dir=str(chosen))) == (chosen, True)

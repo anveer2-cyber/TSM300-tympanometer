@@ -129,6 +129,29 @@ def test_relay_server_refusals_are_passed_on_in_its_own_words(relay):
         Records(links.YejinServer(relay.url, "")).find("00512")
 
 
+def test_an_address_that_cannot_be_read_is_said_in_words_and_never_stops_the_program():
+    assert links.server_url("192.168.0.10", 5050) == "http://192.168.0.10:5050"
+    assert links.server_url(" http://192.168.0.10:5051/tsm/ ", 5050) == "http://192.168.0.10:5051"
+    assert links.server_url("192.168.0.10 :50 50", 5050) == "http://192.168.0.10:5050"      # pasted with spaces
+    assert links.server_url("192.168.0.10:", 5050) == "http://192.168.0.10:5050" and links.server_url("  ", 5050) == ""
+    for typed in ("192.168.0.10:5O50", "192.168.0.10:99999", "192.168.0.10:0", "http://:5050", "http://[::1"):
+        with pytest.raises(links.AddressError, match="주소를 읽을 수 없습니다"):
+            links.server_url(typed, 5050)
+
+    server = Records(links.YejinServer("192.168.0.10:5O50", TOKEN))      # made all the same: the window must open
+    for ask in (lambda: server.find("00512"), server.todays_orders, server.check):
+        with pytest.raises(RuntimeError, match=r"예진이 서버 주소를 읽을 수 없습니다 \(192.168.0.10:5O50\).*예: 192.168.0.10:5050"):
+            ask()
+    assert records_from_settings(Settings(emr_via="server", emr_server="192.168.0.10:5O50", emr_token=TOKEN)) is not None
+
+    for send in (lambda: links.entcapture_hello("192.168.0.10:5O90", "key"),
+                 lambda: links.save_to_entcapture("없는 파일.jpg", {"name": "김하나"}, "2026-12-30", url="192.168.0.10:5O90",
+                                                  key="key")):
+        with pytest.raises(links.SendError, match="상쾌한캡처 주소를 읽을 수 없습니다") as refused:
+            send()
+        assert refused.value.code == "setup" and not refused.value.retry      # sending it again would change nothing
+
+
 def test_a_relay_server_too_old_to_know_tsm300_says_which_version_is_needed():
     old = RelayServer(old_version=True)
     try:

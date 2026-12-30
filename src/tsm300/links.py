@@ -241,15 +241,28 @@ class MagicDb:
 YEJIN_PORT = 5050
 
 
+class AddressError(ValueError):
+    """설정에 적은 서버 주소를 읽을 수 없음. 글은 직원에게 보여 주는 말."""
+
+
 def server_url(u, port):
-    """'192.168.0.10' · '192.168.0.10:5050' · 'http://…/' → 'http://192.168.0.10:5050' (빈 값이면 '')."""
-    u = (u or '').strip().rstrip('/')
+    """'192.168.0.10' · '192.168.0.10:5050' · 'http://…/' → 'http://192.168.0.10:5050' (빈 값이면 '').
+    주소 안의 공백은 지움(붙여 넣다 들어간 것). 포트가 숫자가 아니거나 1 ~ 65535 밖이면 AddressError —
+    설정에 잘못 적힌 주소 하나로 프로그램이 멈추지 않게, 부르는 쪽이 그 말을 그대로 보여 줌."""
+    typed = (u or '').strip()
+    u = re.sub(r'\s+', '', typed).rstrip('/')
     if not u:
         return ''
     if '://' not in u:
         u = 'http://' + u
-    pr = urllib.parse.urlsplit(u)
-    return f"{pr.scheme}://{pr.netloc if pr.port else f'{pr.hostname}:{port}'}"
+    try:
+        pr = urllib.parse.urlsplit(u)
+        given, host = pr.port, pr.hostname
+    except ValueError:
+        given, host = 0, ''
+    if not host or given == 0:
+        raise AddressError(f'주소를 읽을 수 없습니다 ({typed}). 포트는 1 ~ 65535 사이 숫자로 적어 주세요. 예: 192.168.0.10:{port}')
+    return f"{pr.scheme}://{pr.netloc if given else f'{host}:{port}'}"
 
 
 class YejinServer:
@@ -258,10 +271,16 @@ class YejinServer:
     약속의 원본은 예진이 저장소 docs/TSM300/조회주소_약속.md. 답에 칸이 더해질 수 있으므로 모르는 칸은 무시함."""
 
     def __init__(self, url, token, opener=None):
-        self.base, self.token, self.used_dsn = server_url(url, YEJIN_PORT), (token or '').strip(), '예진이 서버'
+        self.token, self.used_dsn, self.problem = (token or '').strip(), '예진이 서버', ''
+        try:
+            self.base = server_url(url, YEJIN_PORT)
+        except AddressError as ex:                               # 잘못 적힌 주소: 창은 뜨고, 물을 때마다 이 말을 함
+            self.base, self.problem = '', f'예진이 서버 {ex}'
         self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))     # 병원망 — 프록시 안 탐
 
     def _get(self, path, params):
+        if self.problem:
+            raise RuntimeError(self.problem)
         if not self.base or not self.token:
             raise RuntimeError('예진이 서버 주소 · 토큰이 비어 있습니다')
         req = urllib.request.Request(f'{self.base}{path}?{urllib.parse.urlencode(params)}',
@@ -389,9 +408,17 @@ def _cap_open(base, key, req, timeout):
         raise SendError('connect', f'상쾌한캡처({base})에 연결하지 못했습니다 ({getattr(ex, "reason", ex)})') from None
 
 
+def _cap_base(url):
+    """상쾌한캡처 주소. 잘못 적힌 주소는 다시 보내도 소용없으므로 'setup' (다시 보내지 않음)."""
+    try:
+        return server_url(url, CAP_PORT)
+    except AddressError as ex:
+        raise SendError('setup', f'상쾌한캡처 {ex}') from None
+
+
 def entcapture_hello(url, key, timeout=10):
     """연결 시험 → {'device': 장비 이름, 'pc': 받는 PC 이름}."""
-    base = server_url(url, CAP_PORT)
+    base = _cap_base(url)
     if not base or not key:
         raise SendError('setup', '상쾌한캡처 주소 · 키가 비어 있습니다')
     d = _cap_open(base, key, urllib.request.Request(base + '/api/hello'), timeout)
@@ -405,7 +432,7 @@ def save_to_entcapture(image_path, patient, taken_at, kind='tymp', *, url, key, 
     taken_at = 검사일(date · datetime · 'YYYY-MM-DD…'). 성공하면 상쾌한캡처 답 dict, 실패는 SendError(.code, .retry).
     raw = 원자료 JSON(bytes, 선택) → 같은 요청의 'data' 칸(data.json). 이 칸을 모르는 상쾌한캡처는 읽지 않고 넘어가며,
     아는 판은 결과지와 한 장으로 묶어 두고 답에 "data" 를 줍니다(saved · already_there)."""
-    base, key = server_url(url, CAP_PORT), (key or '').strip()
+    base, key = _cap_base(url), (key or '').strip()
     if not base or not key:
         raise SendError('setup', '상쾌한캡처 주소 · 키가 비어 있습니다')
     name = str(patient.get('name') or '').strip()

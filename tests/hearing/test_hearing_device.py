@@ -175,11 +175,19 @@ def test_saved_tests_are_remembered_and_a_damaged_file_forgets_nothing_saved_lat
     assert seen.load() == set()
 
     seen.add(["a", "b"], "20261127_103005.jpg", WHEN)
-    seen.add(["b", "c"], "other.jpg", WHEN)
+    later = WHEN.replace(month=12, day=30)
+    seen.add(["b", "c"], "other.jpg", later)
 
     assert seen.load() == {"a", "b", "c"}
     saved = (tmp_path / "settings" / device.SEEN_FILE).read_text(encoding="utf-8")
     assert '"sheet": "20261127_103005.jpg"' in saved
+    # A test saved again (the very same values, chosen all the same) says when it was saved last.
+    stamp = WHEN.isoformat(timespec="seconds")
+    assert seen.times() == {"a": stamp, "b": later.isoformat(timespec="seconds"), "c": later.isoformat(timespec="seconds")}
+    seen.path.write_text('{"format": 1, "seen": {"x": {"sheet": "old.jpg"}, "y": "?"}}', encoding="utf-8")
+    assert seen.times() == {"x": "", "y": ""}                 # still known as saved, when is not
+    seen.path.unlink()
+    seen.add(["a", "b", "c"])
 
     seen.path.write_text("{ not json", encoding="utf-8")
     assert seen.load() == set()

@@ -341,17 +341,26 @@ class SeenTests:
         self.path = path
 
     def load(self) -> set[str]:
+        return set(self.times())
+
+    def times(self) -> dict[str, str]:
+        """When each test was last saved as a result (``YYYY-MM-DDTHH:MM:SS``, or "" when not known), by fingerprint."""
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return set()
+            return {}
         seen = saved.get("seen") if isinstance(saved, dict) else None
-        return set(seen) if isinstance(seen, dict) else set()
+        if not isinstance(seen, dict):
+            return {}
+        return {str(mark): str(noted.get("at") or "") if isinstance(noted, dict) else "" for mark, noted in seen.items()}
 
     def add(self, fingerprints, sheet: str = "", when: datetime | None = None) -> None:
-        """Notes the tests as saved. Raises OSError when the file cannot be read or written: a file
-        that is there but cannot be read just now must not be written over, which would forget every
-        test saved before. A damaged one is put aside and started again."""
+        """Notes the tests as saved, now: a test saved again (one with the very same values as an
+        earlier one, which the operator chose all the same) is noted with this time, the one that
+        tells the operator next whether a test listed as saved is the last patient's or an old one.
+        Raises OSError when the file cannot be read or written: a file that is there but cannot be
+        read just now must not be written over, which would forget every test saved before. A
+        damaged one is put aside and started again."""
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -362,7 +371,7 @@ class SeenTests:
         seen = saved.get("seen") if isinstance(saved, dict) and isinstance(saved.get("seen"), dict) else {}
         stamp = (when or datetime.now()).isoformat(timespec="seconds")
         for fingerprint in fingerprints:
-            seen.setdefault(fingerprint, {"at": stamp, "sheet": sheet})
+            seen[fingerprint] = {"at": stamp, "sheet": sheet}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         part = self.path.with_name(self.path.name + ".part")
         part.write_text(json.dumps({"format": 1, "seen": seen}, ensure_ascii=False, indent=1), encoding="utf-8")

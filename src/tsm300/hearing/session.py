@@ -93,8 +93,16 @@ class Download:
 
 
 def fingerprint(test) -> str:
-    """The same test fetched twice has the same fingerprint."""
+    """The same test fetched twice has the same fingerprint. A test's packet holds its values and
+    the device's settings, and neither a patient nor a time: two tests with the very same values
+    have the same fingerprint too, whoever they are of and whenever they were done."""
     return hashlib.sha1(test.packet.raw).hexdigest()
+
+
+def same_patient(one: p.DevicePatient | None, other: p.DevicePatient | None) -> bool:
+    """Whether two copies of a test are one test: saved under the same patient of the device, or
+    one of them under none (sent unasked, ahead of the patients)."""
+    return one is None or other is None or one.raw == other.raw
 
 
 class Session:
@@ -217,14 +225,17 @@ class Session:
         groups: list[DeviceGroup] = []
         corrupt: list[p.Corrupt] = []
         received = bytearray()
-        kept: dict[str, DeviceGroup] = {}
+        kept: dict[str, list[DeviceGroup]] = {}
+        """The groups holding a test of each fingerprint: more than one when two patients of the
+        device have tests with the very same values."""
         repeats = 0
+        count = 0
         start = last = self._clock()
         finished = False
 
         def take(event) -> bool:
             """Files one event; True when it is the device's 'that was everything'."""
-            nonlocal repeats
+            nonlocal repeats, count
             if isinstance(event, p.Corrupt):
                 corrupt.append(event)
                 return False
@@ -235,21 +246,25 @@ class Session:
                 mark = fingerprint(event)
                 if not groups:
                     groups.append(DeviceGroup(None))
-                if mark in kept:
+                holders = kept.setdefault(mark, [])
+                first = next((group for group in holders if same_patient(group.patient, groups[-1].patient)), None)
+                if first is not None:
                     repeats += 1
-                    first = kept[mark]
                     if first.patient is None and groups[-1].patient is not None:
                         # sent unasked before anything else, then again under its patient: kept there
                         first.tests[:] = [t for t in first.tests if fingerprint(t) != mark]
                         groups[-1].tests.append(event)
-                        kept[mark] = groups[-1]
+                        holders[holders.index(first)] = groups[-1]
                     return False
-                kept[mark] = groups[-1]
+                # Not seen in this download, or only under another patient of the device: that
+                # patient's test with the very same values is a test of its own.
+                holders.append(groups[-1])
                 groups[-1].tests.append(event)
+                count += 1
                 if not self.serial:
                     self.serial = event.packet.serial
                 if progress:
-                    progress(len(kept))
+                    progress(count)
             elif answers_identification(event):
                 self._note(event)  # a late answer to an identification, not the end
             elif isinstance(event, p.Frame) and event.command in (p.ACK, p.NACK):

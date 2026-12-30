@@ -236,6 +236,35 @@ def test_record_holds_every_value_and_the_packets():
     assert saved["high_frequency"] is None
 
 
+def test_an_srt_with_the_aid_in_that_equals_the_one_without_is_kept_when_its_curve_was_measured_anew():
+    """Found reviewing the whole program (2026-12-30): the SRT with the aid in was taken for the
+    one without, sent again, whenever the two were the same number, and its cell stayed empty."""
+    from tsm300.hearing.samples import speech
+
+    def words(score, srt):
+        return p.parse_packet(speech({"Spkr R": [(60, score, 245)]}, srt={"Spkr R": srt}, long_form=True))
+
+    without, same_with, better_with = words(60, 40), words(88, 40), words(88, 35)
+    result = HearingResult((Part(without), Part(same_with, aided=True)))
+    assert (result.srt_of("Spkr", "R"), result.srt_of("SpkrA", "R")) == (40, 40)
+    assert result.srt["SpkrA", "R"].part == 1 and result.srt["SpkrA", "R"].device_kind == "Spkr"
+    assert {(entry["kind"], entry["level_db_hl"]) for entry in record(result)["speech"]["srt"]} == {("Spkr", 40), ("SpkrA", 40)}
+    assert adding(HearingResult((Part(without),)), (Part(same_with, aided=True),))[0].srt_of("SpkrA", "R") == 40
+    assert HearingResult((Part(same_with, aided=True), Part(without))).srt_of("Spkr", "R") == 40    # in either order
+
+    different = HearingResult((Part(without), Part(better_with, aided=True)))                        # as before
+    assert (different.srt_of("Spkr", "R"), different.srt_of("SpkrA", "R")) == (40, 35)
+
+    # The device sends an SRT again with every later test. One that comes with a test that did not
+    # measure that ear's speech anew is still that: it does not go in the aided row.
+    tone_with = p.parse_packet(tonal({"Spkr R": ({500: 30, 1000: 35}, {})}))
+    only_sent_again = p.parse_packet(speech({"Spkr R": [(60, 60, 245)], "Ac L": [(50, 80, 245)]},
+                                            srt={"Spkr R": 40}, long_form=True))
+    kept = HearingResult((Part(without), Part(tone_with, aided=True), Part(only_sent_again, aided=True)))
+    assert kept.srt_of("Spkr", "R") == 40 and kept.srt_of("SpkrA", "R") is None and kept.repeated == 1
+    assert HearingResult((Part(without), Part(without))).srt_of("Spkr", "R") == 40                  # the same test twice
+
+
 def test_record_of_a_high_frequency_test_and_of_a_missing_frequency():
     high = p.parse_packet(hf({"Ac R": ({8000: 20, 11200: 35, 20000: 90}, {20000: 234})}))
     tone = p.parse_packet(tonal({"Ac L": ({500: 30, 1000: 40, 2000: 50}, {})}))

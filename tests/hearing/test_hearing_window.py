@@ -251,7 +251,7 @@ def test_tests_saved_before_can_be_shown_and_made_into_a_sheet_again(qapp, resul
 
     dialog = window.operator.dialogs[1]
     items = [dialog.tree.topLevelItem(3).child(index).text(0) for index in range(4)]
-    assert all(text.endswith("(화면의 결과지에 있음)") for text in items)
+    assert all(text.endswith("(화면의 결과지에 있음 · 이미 받음 · 2026-11-27 10:30)") for text in items)
     assert f"{STEM}_12345_2.json" in saved(results)                             # a sheet of its own, the box unticked
 
     dialog.all_check.setChecked(False)  # hidden again, they are no longer chosen
@@ -294,6 +294,56 @@ class Screen:
     def shows(self, curves: dict) -> None:
         self.audiometer.memory.groups[:] = []
         self.audiometer.memory.add_without_patient([tonal(curves, serial=DEMO_SERIAL)])
+
+
+def test_a_test_with_the_very_same_values_as_one_saved_before_is_found_by_when_that_was_saved(qapp, results):
+    """Found reviewing the whole program (2026-12-30). The device's tests hold neither a patient nor
+    a time, so the next patient's test with the very same values reads as saved before. The window
+    says so where it says nothing is new, and the tests saved before say when."""
+    screen = Screen()
+    window = open_window(qapp, results, audiometer=screen.audiometer, operator=Operator(patient=True))
+    window.set_patient(KIM)
+    screen.shows({"Ac R": AC_R})
+    window.hearing_button.click()
+    assert "새 검사 1건 · 기기에 있는 검사 1건" in window.operator.dialogs[0].summary.text()
+    assert "똑같아서" not in window.operator.dialogs[0].summary.text()
+
+    window.set_patient(LEE)                                  # another patient, the very same thresholds
+    screen.shows({"Ac R": AC_R})
+    window.operator.cancel = True
+    window.hearing_button.click()
+    dialog = window.operator.dialogs[1]
+    assert window.operator.offered[1] == set() and dialog.tree.topLevelItemCount() == 0
+    assert "새 검사 0건" in dialog.summary.text()
+    assert "값이 앞에 받은 검사와 똑같아서 이미 받은 것으로 보인 것입니다" in dialog.summary.text()
+    assert "받은 때를 보고" in dialog.all_check.toolTip()
+    assert [name for name in saved(results) if name.endswith(".json")] == [f"{STEM}_12345.json"]
+
+    window.operator.cancel, window.operator.show_all, window.operator.choose = False, True, [(0, 0)]
+    window.hearing_button.click()
+    dialog = window.operator.dialogs[2]
+    # 김하나's sheet is still on the screen, and holds a test with these values: said too.
+    assert dialog._items[(0, 0)].text(dialog.TEST).endswith("(화면의 결과지에 있음 · 이미 받음 · 2026-11-27 10:30)")
+    assert [name for name in saved(results) if name.endswith(".json")] == [f"{STEM}_12345.json", f"{STEM}_67890.json"]
+    assert record_of(results, f"{STEM}_67890")["patient"]["name"] == "이두리"
+    assert len(seen(results)) == 1
+
+
+def test_two_patients_of_the_device_with_the_very_same_values_are_both_listed(qapp, results):
+    same = {"Ac R": AC_R, "Ac L": AC_R}
+    memory = Memory(serial=DEMO_SERIAL)
+    memory.add(1, "견본", "가", "02/01/1960", "M", [tonal(same, serial=DEMO_SERIAL)])
+    memory.add(2, "견본", "나", "03/02/1970", "F", [tonal(same, serial=DEMO_SERIAL)])
+    window = open_window(qapp, results, audiometer=Audiometer(memory=memory), operator=Operator(patient=True))
+    window.set_patient(KIM)
+
+    window.hearing_button.click()
+
+    dialog = window.operator.dialogs[0]
+    assert "새 검사 2건 · 기기에 있는 검사 2건" in dialog.summary.text()
+    assert [dialog.tree.topLevelItem(index).text(0).split(" · ")[0] for index in range(2)] == ["기기 환자 1", "기기 환자 2"]
+    assert window.operator.offered[0] == {(1, 0)}            # the newest patient's, as ever
+    assert record_of(results, f"{STEM}_12345")["device_patients"][0]["number"] == "2"
 
 
 def test_soundfield_without_the_aids_and_then_with_them_makes_two_sheets(qapp, results):

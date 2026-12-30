@@ -518,13 +518,25 @@ class SettingsDialog(QDialog):
         )
 
     def accept(self) -> None:
-        """Closes only when the results folder can really be written to; a sheet that cannot be saved is a lost test."""
+        """Closes only when the results folder can really be written to (a sheet that cannot be saved
+        is a lost test) and the addresses typed can be read."""
         for name, box in (("저장 폴더", self.folder_edit), ("보관 폴더", self.archive_edit)):
             chosen = _full_path(box.text())
             problem = folder_problem(Path(chosen)) if chosen else ""
             if problem:
                 self.tabs.setCurrentIndex(1)
                 self.problem_label.setText(f"⚠ {name}에 쓸 수 없습니다: {problem}")
+                return
+        # An address that cannot be read is said here, while it can still be corrected.
+        for where, box, port, tab, used in (
+                ("예진이 서버", self.server_edit, links.YEJIN_PORT, 2, self.via_combo.currentData() == "server"),
+                ("상쾌한캡처", self.cap_url_edit, links.CAP_PORT, 3, True)):
+            try:
+                if used:
+                    links.server_url(box.text(), port)
+            except links.AddressError as error:
+                self.tabs.setCurrentIndex(tab)
+                self.problem_label.setText(f"⚠ {where} {error}")
                 return
         super().accept()
 
@@ -623,6 +635,13 @@ def _note(text: str) -> QLabel:
     return label
 
 
+SAME_VALUES_HINT = ("기기의 검사에는 환자도 날짜도 들어 있지 않아, 값이 앞에 받은 검사와 똑같은 검사는 이미 받은 것으로 "
+                    "보입니다. 방금 한 검사가 그렇게 나오면 받은 때를 보고 그 검사에 체크하세요.")
+NO_NEW_TESTS = ("새 검사가 없습니다. 방금 한 검사인데 안 보이면, 값이 앞에 받은 검사와 똑같아서 이미 받은 것으로 보인 "
+                "것입니다. [이미 받은 검사도 보기]를 켜고, 받은 때를 보고 그 검사에 체크하세요.")
+"""Said when nothing is new. A test's packet holds neither a patient nor a time (``session.fingerprint``)."""
+
+
 class AddTo(NamedTuple):
     """The hearing sheet on the screen, which the tests received next may be added to when the
     operator ticks it. Each reading makes a sheet of its own unless they do."""
@@ -645,8 +664,10 @@ class HearingReceiveDialog(QDialog):
     """The tests fetched from the audiometer, under the device's patients they were saved for,
     for the operator to choose those of the patient in the window.
 
-    Only tests not saved before are listed, unless the operator asks for all of them. The
-    newest device patient's new tests are chosen to start with. The chosen tests become one
+    Only tests not saved before are listed, unless the operator asks for all of them: those say
+    when they were saved (``seen_at``), which tells a test with the very same values as an earlier
+    one, done just now, from the last patient's test still in the device. The newest device
+    patient's new tests are chosen to start with. The chosen tests become one
     sheet; a test with soundfield curves may be marked as done with hearing aids. Each reading
     makes a sheet of its own, as the clinic wants (soundfield without the aids, then with them:
     two sheets). When a hearing sheet is on the screen (``add_to``), the operator may tick it to
@@ -656,11 +677,13 @@ class HearingReceiveDialog(QDialog):
     TEST, AIDED, ORDER = range(3)
 
     def __init__(self, parent: QWidget | None, fetched, seen: set[str], patient: Patient, patient_is_new: bool,
-                 received_at: datetime, moved_to: Patient | None = None, add_to: AddTo | None = None) -> None:
+                 received_at: datetime, moved_to: Patient | None = None, add_to: AddTo | None = None,
+                 seen_at: dict[str, str] | None = None) -> None:
         super().__init__(parent)
         self._moved_to = moved_to
         self._download = fetched.download
         self._seen = seen
+        self._seen_at = dict(seen_at or {})
         self._patient = patient
         self._add_to = add_to
         self._choice: HearingChoice | None = None
@@ -692,11 +715,38 @@ class HearingReceiveDialog(QDialog):
         layout.addWidget(self.patient_note)
         self._patient_is_new = patient_is_new
 
-        tests = list({fingerprint(test): test for test in self._download.tests}.values())
-        new = [test for test in tests if fingerprint(test) not in seen]
+        # A test can come twice in one reading: old firmware pushes the newest test as soon as it is
+        # asked who it is, before the memory follows. The copy under its patient is the one listed.
+        # Two patients of the device with the very same values are two tests, each listed.
+        copies: dict[str, dict] = {}
+        order = 0
+        for group_index, group in enumerate(self._download.groups):
+            for test_index, test in enumerate(group.tests):
+                order += 1
+                under = group.patient.raw if group.patient is not None else None
+                copies.setdefault(fingerprint(test), {})[under] = (group_index, test_index, order)
+        listed = []
+        for by_patient in copies.values():
+            if len(by_patient) > 1:
+                by_patient.pop(None, None)
+            listed += by_patient.values()
+        newest = None
+        for group_index, test_index, order in sorted(listed):
+            group = self._download.groups[group_index]
+            test = group.tests[test_index]
+            fresh = fingerprint(test) not in seen
+            self._tests[(group_index, test_index)] = (group, test, order, fresh)
+            if fresh and type_of(test):
+                newest = group_index
+        if newest is not None:
+            self._chosen = {key for key, (_, test, _, fresh) in self._tests.items()
+                            if key[0] == newest and fresh and type_of(test)}
+
+        tests = self._download.tests
+        new = sum(1 for _, _, _, fresh in self._tests.values() if fresh)
         serial = self._download.serial or (tests[0].packet.serial if tests else "")
-        self.summary = QLabel(f"기기 {serial or '일련번호 모름'} · 새 검사 {len(new)}건 · 기기에 있는 검사 {len(tests)}건"
-                              + ("" if new else "\n새 검사가 없습니다. 이미 받은 검사를 다시 만들려면 [이미 받은 검사도 보기]를 켜세요."))
+        self.summary = QLabel(f"기기 {serial or '일련번호 모름'} · 새 검사 {new}건 · 기기에 있는 검사 {len(self._tests)}건"
+                              + ("" if new else "\n" + NO_NEW_TESTS))
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         warnings = fetched.warnings
@@ -716,6 +766,7 @@ class HearingReceiveDialog(QDialog):
         self.tree.itemChanged.connect(self._item_changed)
         layout.addWidget(self.tree, stretch=1)
         self.all_check = QCheckBox("이미 받은 검사도 보기")
+        self.all_check.setToolTip(SAME_VALUES_HINT)
         self.all_check.toggled.connect(self._show_all)
         layout.addWidget(self.all_check)
         layout.addWidget(_note(
@@ -740,25 +791,6 @@ class HearingReceiveDialog(QDialog):
         self.add_check.toggled.connect(self._show_adding)
         self._show_adding()
 
-        # A test can come twice in one reading: old firmware pushes the newest test as soon as it is
-        # asked who it is, before the memory follows. The copy under its patient is the one listed.
-        last = {}
-        order = 0
-        for group_index, group in enumerate(self._download.groups):
-            for test_index, test in enumerate(group.tests):
-                order += 1
-                last[fingerprint(test)] = (group_index, test_index, order)
-        newest = None
-        for group_index, test_index, order in sorted(last.values()):
-            group = self._download.groups[group_index]
-            test = group.tests[test_index]
-            fresh = fingerprint(test) not in seen
-            self._tests[(group_index, test_index)] = (group, test, order, fresh)
-            if fresh and type_of(test):
-                newest = group_index
-        if newest is not None:
-            self._chosen = {key for key, (_, test, _, fresh) in self._tests.items()
-                            if key[0] == newest and fresh and type_of(test)}
         self._fill()
 
     def choice(self) -> HearingChoice | None:
@@ -877,7 +909,10 @@ class HearingReceiveDialog(QDialog):
             for key in keys:
                 _, test, order, fresh = self._tests[key]
                 on_screen = self._add_to is not None and fingerprint(test) in self._add_to.result.fingerprints
-                text = describe(test) + ("  (화면의 결과지에 있음)" if on_screen else "" if fresh else "  (이미 받음)")
+                # Saved before: when. On the sheet on the screen too: that as well, since a test with the
+                # very same values as that sheet's may be the next patient's.
+                notes = (["화면의 결과지에 있음"] if on_screen else []) + ([] if fresh else [self._saved_before(test)])
+                text = describe(test) + (f"  ({' · '.join(notes)})" if notes else "")
                 item = QTreeWidgetItem([text, "", str(order)])
                 if type_of(test):
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
@@ -893,6 +928,14 @@ class HearingReceiveDialog(QDialog):
                 self._items[key] = item
             heading.setExpanded(True)
         self._filling = False
+
+    def _saved_before(self, test) -> str:
+        """이미 받음, with when it was saved as a result when that is known."""
+        try:
+            when = datetime.fromisoformat(self._seen_at.get(fingerprint(test), ""))
+        except ValueError:
+            return "이미 받음"
+        return f"이미 받음 · {when:%Y-%m-%d %H:%M}"
 
     def _group_text(self, group) -> str:
         device_patient = group.patient
@@ -1101,6 +1144,7 @@ class MainWindow(QMainWindow):
         self._hearing_for: tuple[Patient, bool] = (Patient(), False)
         self._hearing_moved: Patient | None = None
         self._hearing_add_to: AddTo | None = None
+        self._hearing_seen_at: dict[str, str] = {}
         """The patient in the form when [청력검사기에서 받기] was pressed, and whether they were new then."""
         self._unsent: list[Path] = []
         """Sheets that could not be sent to 상쾌한캡처 just now and are tried again every minute."""
@@ -2624,7 +2668,8 @@ class MainWindow(QMainWindow):
         """Lets the operator choose the tests of the patient in the window, and saves them as one sheet."""
         received_at = self._now()
         seen_tests = self._seen_tests()
-        seen = seen_tests.load()
+        self._hearing_seen_at = seen_tests.times()
+        seen = set(self._hearing_seen_at)
         try:
             shown = self.patient()
         except ValueError:
@@ -2643,7 +2688,7 @@ class MainWindow(QMainWindow):
         try:
             choice = self._choose_hearing(fetched, seen, patient, patient_is_new, received_at)
         finally:
-            self._hearing_moved = None
+            self._hearing_moved, self._hearing_seen_at = None, {}
             add_to, self._hearing_add_to = self._hearing_add_to, None
         if choice is None:
             self._hearing_text = "받은 검사로 결과지를 만들지 않았습니다. 다시 하려면 [청력검사기에서 받기]를 누르세요." + logged
@@ -2842,7 +2887,8 @@ class MainWindow(QMainWindow):
                        received_at: datetime) -> HearingReceiveDialog:
         """The question about the tests just received, as the window asks it."""
         return HearingReceiveDialog(self, fetched, seen, patient, patient_is_new, received_at,
-                                    moved_to=self._hearing_moved, add_to=self._hearing_add_to)
+                                    moved_to=self._hearing_moved, add_to=self._hearing_add_to,
+                                    seen_at=self._hearing_seen_at)
 
     def _show_hearing(self) -> None:
         shown = self._settings.hearing_on or self._receiving
